@@ -140,9 +140,11 @@ def upgrade() -> None:
         "audit_events",
         sa.Column("id", sa.String(36), primary_key=True),
         sa.Column("lead_id", sa.String(36), sa.ForeignKey("leads.id"), nullable=False),
+        sa.Column("sequence", sa.Integer(), nullable=False),
         sa.Column("event_type", sa.String(60), nullable=False),
         sa.Column("safe_payload", sa.JSON(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.UniqueConstraint("lead_id", "sequence", name="uq_audit_lead_sequence"),
     )
     op.create_index("ix_audit_events_lead_id", "audit_events", ["lead_id"])
     op.create_table(

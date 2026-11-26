@@ -1,7 +1,7 @@
 from collections import defaultdict, deque
 from threading import Lock
 from time import monotonic
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
@@ -26,7 +26,6 @@ provider = create_call_provider(settings)
 _demo_create_attempts: dict[str, deque[float]] = defaultdict(deque)
 _demo_create_lock = Lock()
 
-DEMO_AGENCY_ID = str(uuid5(NAMESPACE_URL, "leadvoice:demo-agency"))
 DEMO_CONSENT_VERSION = "demo-consent-v1"
 
 
@@ -160,14 +159,12 @@ def _enforce_demo_create_rate_limit(request: Request) -> None:
 
 
 def _demo_agency(session: Session) -> Agency:
-    agencies = AgencyRepository(session)
-    agency = agencies.get(DEMO_AGENCY_ID)
-    if agency is None:
-        agency = agencies.add(Agency(
-            id=DEMO_AGENCY_ID, name="Fictional Demo Realty", default_language="en",
-            country_code="US",
-        ))
-        session.flush()
+    # One fresh agency per demo lead, so one visitor's opt-out (per-agency
+    # suppression) never blocks the next visitor's demo with the same number.
+    agency = AgencyRepository(session).add(Agency(
+        id=str(uuid4()), name="Demo Agency", default_language="en", country_code="US",
+    ))
+    session.flush()
     return agency
 
 

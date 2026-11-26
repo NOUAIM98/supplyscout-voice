@@ -1,7 +1,7 @@
 import pytest
 
 from backend.app.api import routes
-from backend.tests.helpers import DEMO_LEAD, HOT, create_demo_lead, start
+from backend.tests.helpers import DEMO_LEAD, HOT, OPT_OUT, create_demo_lead, start
 
 
 class ForbiddenProvider:
@@ -49,10 +49,14 @@ def test_demo_rejects_non_fictional_numbers(client, phone):
     assert client.post("/api/v1/demo/leads", json={**DEMO_LEAD, "phone_e164": phone}).status_code == 422
 
 
-def test_demo_uses_seeded_agency_and_records_consent(client):
+def test_demo_creates_fresh_agency_per_lead_and_records_consent(client, session_factory):
+    from backend.app.db.models import Agency
     first = client.get(f"/api/v1/leads/{create_demo_lead(client)}").json()
     second = client.get(f"/api/v1/leads/{create_demo_lead(client)}").json()
-    assert first["agency_id"] == second["agency_id"] == routes.DEMO_AGENCY_ID
+    assert first["agency_id"] != second["agency_id"]
+    with session_factory() as session:
+        agency = session.get(Agency, first["agency_id"])
+        assert (agency.name, agency.default_language, agency.country_code) == ("Demo Agency", "en", "US")
     assert first["source"] == "demo" and first["country_code"] == "US"
     assert first["consent_text_version"] == routes.DEMO_CONSENT_VERSION
     assert first["consent_captured_at"] is not None
@@ -64,3 +68,8 @@ def test_demo_lead_without_consent_is_blocked(client):
     state = start(client, lead_id)
     assert state["workflow_status"] == "blocked" and state["blocked_reason"] == "consent_missing"
     assert client.get(f"/api/v1/leads/{lead_id}/call-attempts").json() == []
+
+
+def test_demo_opt_out_scenario_is_repeatable(client):
+    for _ in range(2):
+        assert start(client, create_demo_lead(client, OPT_OUT))["workflow_status"] == "opted_out"

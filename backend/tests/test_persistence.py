@@ -118,3 +118,26 @@ def test_full_fake_workflow_persists_without_network(client, session_factory, no
         assert session.get(Lead, lead_id).status == "completed"
         assert session.scalar(select(func.count()).select_from(QualificationResult)) == 1
         assert session.scalar(select(func.count()).select_from(Viewing)) == 1
+
+
+def test_audit_sequence_is_monotonic_per_lead(db_session):
+    from backend.app.db.repositories import AuditRepository
+    audit = AuditRepository(db_session)
+    a, b = make_lead(db_session), make_lead(db_session)
+    for name in ["one", "two", "three"]:
+        audit.record(a.id, name)
+    audit.record(b.id, "other")
+    assert [(e.sequence, e.event_type) for e in audit.list_for_lead(a.id)] == [
+        (1, "one"), (2, "two"), (3, "three"),
+    ]
+    assert [e.sequence for e in audit.list_for_lead(b.id)] == [1]
+
+
+def test_duplicate_audit_sequence_prevented_by_db(db_session):
+    lead = make_lead(db_session)
+    db_session.add_all([
+        AuditEvent(id=str(uuid4()), lead_id=lead.id, sequence=1, event_type="a", safe_payload={}),
+        AuditEvent(id=str(uuid4()), lead_id=lead.id, sequence=1, event_type="b", safe_payload={}),
+    ])
+    with pytest.raises(IntegrityError):
+        db_session.flush()

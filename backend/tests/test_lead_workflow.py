@@ -189,10 +189,12 @@ def test_live_provider_blocked_when_live_flag_off_creates_no_calls(db_session, m
 
 
 def test_opt_out_creates_one_suppression_and_blocks_next_lead(client, session_factory):
-    first = create_demo_lead(client, OPT_OUT)
+    # Manual (non-demo) leads in one agency: suppression is per agency.
+    with session_factory() as session:
+        first, second = make_lead(session, phone=OPT_OUT).id, make_lead(session, phone=OPT_OUT).id
+        session.commit()
     assert start(client, first)["workflow_status"] == "opted_out"
     assert client.get(f"/api/v1/leads/{first}/viewing").status_code == 404
-    second = create_demo_lead(client, OPT_OUT)
     state = start(client, second)
     assert state["workflow_status"] == "blocked" and state["blocked_reason"] == "suppressed"
     with session_factory() as session:

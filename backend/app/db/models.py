@@ -149,8 +149,13 @@ class AuditEvent(Base):
     """Payloads must never contain raw phone numbers, emails, names or transcripts."""
 
     __tablename__ = "audit_events"
+    __table_args__ = (
+        UniqueConstraint("lead_id", "sequence", name="uq_audit_lead_sequence"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     lead_id: Mapped[str] = mapped_column(ForeignKey("leads.id"), index=True)
+    # Monotonic per lead; the only reliable ordering when created_at values tie.
+    sequence: Mapped[int] = mapped_column(Integer)
     event_type: Mapped[str] = mapped_column(String(60))
     safe_payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

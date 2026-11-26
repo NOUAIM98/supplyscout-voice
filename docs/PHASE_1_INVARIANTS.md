@@ -177,3 +177,17 @@ Kept unchanged.
 (11 entries; #2 is counted as retired because its SDK-mapping assertions have no
 equivalent, even though its idempotency assertion is ported.) Minimum allowed new
 total: 108 − 11 = 97.
+
+## Follow-up: demo agency isolation + audit ordering
+
+- Each demo lead now gets its own `Demo Agency`, so per-agency suppression from one demo
+  opt-out no longer blocks later demo leads. The opt-out→blocked invariant is unchanged and
+  now exercised with manual leads in one agency:
+  test_lead_workflow.py::test_opt_out_creates_one_suppression_and_blocks_next_lead.
+  New: test_demo_leads.py::test_demo_opt_out_scenario_is_repeatable;
+  test_demo_leads.py::test_demo_uses_seeded_agency_and_records_consent renamed to
+  test_demo_creates_fresh_agency_per_lead_and_records_consent.
+- `AuditEvent.sequence` (NOT NULL, unique per lead) defines activity order.
+  test_lead_api.py::test_activity_has_no_sensitive_values asserts exact order again.
+  New: test_persistence.py::test_audit_sequence_is_monotonic_per_lead,
+  test_persistence.py::test_duplicate_audit_sequence_prevented_by_db.

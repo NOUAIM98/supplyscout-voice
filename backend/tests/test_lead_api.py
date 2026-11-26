@@ -104,12 +104,11 @@ def test_activity_has_no_sensitive_values(client):
     response = client.get(f"/api/v1/leads/{lead_id}/activity")
     events = response.json()
     assert all(set(event) == {"id", "event_type", "created_at"} for event in events)
-    # Events written in one request can share a timestamp, so compare as a multiset.
-    assert sorted(e["event_type"] for e in events) == sorted([
+    assert [e["event_type"] for e in events] == [
         "lead_received", "demo_lead_created", "call_queued", "knowledge_retrieved",
         "call_dispatched", "call_completed", "qualification_stored", "lead_scored",
         "viewing_requested", "workflow_completed",
-    ])
+    ]
     assert HOT not in response.text and "Fictional Unique Name" not in response.text
 
 

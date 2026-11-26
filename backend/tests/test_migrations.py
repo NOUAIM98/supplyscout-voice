@@ -25,6 +25,8 @@ def _round_trip(url: str, monkeypatch) -> None:
         assert not (TABLES & set(inspect(engine).get_table_names()))
         command.upgrade(config, "head")
         assert TABLES <= set(inspect(engine).get_table_names())
+        columns = {c["name"]: c for c in inspect(engine).get_columns("audit_events")}
+        assert columns["sequence"]["nullable"] is False
     finally:
         engine.dispose()
 

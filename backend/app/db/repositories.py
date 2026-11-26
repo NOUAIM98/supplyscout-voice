@@ -1,7 +1,7 @@
 """Repositories take agency_id where it applies so auth can be layered on later."""
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .models import Agency, AuditEvent, CallAttempt, Lead, QualificationResult
@@ -97,8 +97,13 @@ class AuditRepository:
         self.session = session
 
     def record(self, lead_id: str, event_type: str, payload: dict | None = None) -> AuditEvent:
+        # Autoflush makes earlier pending events of this session visible to the max().
+        current = self.session.scalar(
+            select(func.max(AuditEvent.sequence)).where(AuditEvent.lead_id == lead_id)
+        )
         event = AuditEvent(
-            id=str(uuid4()), lead_id=lead_id, event_type=event_type, safe_payload=payload or {}
+            id=str(uuid4()), lead_id=lead_id, sequence=(current or 0) + 1,
+            event_type=event_type, safe_payload=payload or {},
         )
         self.session.add(event)
         return event
@@ -106,7 +111,7 @@ class AuditRepository:
     def list_for_lead(self, lead_id: str) -> list[AuditEvent]:
         return list(self.session.scalars(
             select(AuditEvent).where(AuditEvent.lead_id == lead_id)
-            .order_by(AuditEvent.created_at, AuditEvent.id)
+            .order_by(AuditEvent.sequence)
         ))
 
     def exists(self, lead_id: str, event_type: str) -> bool:
