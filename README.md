@@ -1,164 +1,133 @@
-# SupplyScout Voice
+# LeadVoice
 
-> The procurement agent for businesses whose supplier data still lives on the phone.
+> Speed-to-lead for real-estate agencies: an AI voice assistant calls a new enquiry,
+> qualifies it, and hands the agent a deterministic, explainable score.
 
-SupplyScout Voice helps small businesses source urgent inventory and parts without manually calling every supplier. The demo vertical follows an independent auto repair shop sourcing an urgent alternator for a 2019 Renault Clio.
+*Working name — replace before launch.* LeadVoice is a remodel of the SupplyScout Voice
+backend (FastAPI + LangGraph). SupplyScout called many suppliers and ranked quotes
+across them; LeadVoice calls **one lead** and scores that lead on an absolute scale.
 
-## Live demo
-
-- Frontend: [supplyscout-voice.vercel.app](https://supplyscout-voice.vercel.app)
-- Backend health: [supplyscout-voice-production.up.railway.app/health](https://supplyscout-voice-production.up.railway.app/health)
+**Phase 1 status:** backend domain only, fake provider only. The `frontend/` folder is
+still the SupplyScout UI and is stale until Phase 5. `ARCHITECTURE.md` and `MVP.md`
+describe the SupplyScout era.
 
 ## Workflow
 
-1. Create a sourcing request.
-2. Retrieve bounded procurement context.
-3. Preview the call plan and explicitly approve supplier calls.
-4. CALL-E makes outbound calls to approved suppliers.
-5. Poll CALL-E and normalize structured results while preserving unknown facts.
-6. Rank quotes with deterministic business rules.
-7. Let the human choose a supplier.
-8. Require separate approval before a reservation call.
+1. A lead arrives (`POST /api/v1/leads`, or `POST /api/v1/demo/leads` for fictional demo leads)
+   with **consent evidence** (given, text version, capture time, source).
+2. An explicit trigger (`POST /api/v1/leads/{id}/start-qualification`) runs the LangGraph workflow.
+   Automatic triggering on intake is Phase 3.
+3. `check_call_allowed` — the fail-closed call guard (below). Blocked → `blocked`, no call attempt.
+4. `dispatch_qualification_call` — one idempotent attempt (`leadvoice:qualification:{lead_id}`),
+   with optional bounded RAG context.
+5. `store_qualification` → `score_lead` — deterministic rubric (`backend/app/domain/scoring.py`).
+6. `request_viewing` when the lead asked for one, then `complete`.
 
-SupplyScout never makes a payment or autonomous purchase.
+Statuses: `lead_received → call_queued → call_in_progress → qualified | unreached | call_failed
+→ viewing_requested → completed`, plus terminal `blocked` and `opted_out`.
 
-## Where CALL-E fits
+The graph is re-entered per HTTP call; state is rebuilt from the database and routed from
+`START`. Calling `start-qualification` again is a no-op: no second attempt, no second result.
 
-CALL-E performs the actual outbound supplier phone calls. SupplyScout provides CALL-E with the structured task, recipient, result schema, and idempotency key. The backend then polls CALL-E and normalizes its structured results for comparison and selection.
+## Scoring (v1)
 
-## Architecture
+| Factor | Points |
+|---|---|
+| Timeline | 0–3 mo 30 · 3–6 mo 20 · 6–12 mo 10 · 12+ / unknown 0 |
+| Financing | cash 25 · pre-approved 25 · needs mortgage 10 · unknown 0 |
+| Budget | confirmed & overlaps listing (or no listing range) 20 · confirmed, no overlap 5 · unknown / currency mismatch 0 |
+| Area stated | ≥1 area 10 |
+| Decision maker | yes 5 |
+| Viewing requested | yes 10 |
 
-```mermaid
-flowchart LR
-    UI[Next.js / TypeScript<br/>Vercel] --> API[FastAPI / Python<br/>Railway]
-    API --> GRAPH[LangGraph<br/>approval workflow]
-    GRAPH --> RAG[LangChain + FastEmbed<br/>bounded context]
-    RAG --> DB[(PostgreSQL / Supabase<br/>pgvector)]
-    GRAPH --> CALL[CALL-E<br/>phone-call runtime]
-    CALL --> API
-    API --> RANK[Deterministic<br/>ranking]
-```
-
-- **Frontend:** Next.js and TypeScript, deployed on Vercel
-- **Backend:** FastAPI and Python, deployed on Railway
-- **Data:** PostgreSQL on Supabase with pgvector
-- **Orchestration:** LangGraph
-- **Retrieval and composition:** LangChain with bounded context
-- **Embeddings:** FastEmbed using `BAAI/bge-small-en-v1.5`
-- **Voice runtime:** CALL-E
+Bands (first match wins): opt-out → `do_not_contact`; wrong number → `invalid`; not reached
+→ `unreached`; ≥70 `hot`; 40–69 `warm`; <40 `cold`. Unknown always scores 0 with an explicit
+"unknown" reason — nothing is inferred, and no LLM is involved in scoring.
 
 ## Safety
 
-- Explicit human approval before outbound calls
-- Strict recipient allowlist and E.164 validation
-- Separate approval before reservation calls
-- Idempotency protection for call dispatch
-- No payments or autonomous purchases
-- Unknown and uncertain supplier facts remain unknown
-- Credentials remain server-side
-- Fake provider mode for demos and tests
+The call guard (`backend/app/providers/calls/guard.py`) checks, in order:
 
-## Controlled live proof
+1. Demo leads never reach a live provider.
+2. Live mode only: `PORTFOLIO_DEMO_ONLY=false`, a live provider selected, `LIVE_CALLS_ENABLED=true`.
+3. Phone is E.164.
+4. Consent given **and** consent capture time and text version recorded.
+5. Lead not opted out and phone not on the agency's suppression list.
+6. Live mode only: lead country in `ALLOWED_CALL_COUNTRIES` (empty by default → nothing allowed).
+7. Live mode only, outside production: phone in `ALLOWED_CALL_RECIPIENTS` (pilot allowlist).
 
-A controlled production call to the official CALL-E US hackathon test hotline reached terminal status `completed`. CALL-E returned a real provider call ID, and SupplyScout normalized the result while correctly preserving unavailable supplier facts as unknown. No private phone number or provider call ID is included in this repository.
+Checks 3–5 also apply to the fake provider, so the tests exercise the real gate. A blocked
+call creates no `CallAttempt` and records a `call_blocked` audit event holding only the reason code.
 
-## Demo flow for judges
+Also:
 
-1. Open the frontend and create the prefilled Renault Clio alternator demo request.
-2. Review the bounded context, its general/reference-specific scope, and the fictional supplier-call preview.
-3. Approve simulated quote requests at the explicit human gate. This never invokes CALL-E.
-4. Review all normalized offers; unconfirmed or unavailable offers remain visible but cannot be ranked or selected.
-5. Select an eligible supplier, review the separate reservation approval, and complete the fictional reservation.
-6. Return to the overview to resume the most recent request, or paste any request ID.
+- An opt-out during a call adds a per-agency `SuppressionEntry` and sets `opted_out_at`;
+  later leads with that phone at that agency are blocked.
+- A reached call where the AI disclosure was not delivered is stored and scored, flagged
+  (`compliance_flag_ai_disclosure_missing`), and creates **no** viewing.
+- Audit payloads, logs and the activity feed never contain raw phone numbers, emails, names
+  or transcripts. Lead responses return the phone masked.
+- `PORTFOLIO_DEMO_ONLY=true` by default: only fictional demo leads are readable.
+- RAG is `disabled` by default. Retrieved context is framed as data, not authority: unknown
+  stays unknown, and the assistant never commits on the agency's behalf.
 
-The portfolio UI creates requests through the isolated `/api/v1/demo/sourcing-requests` endpoint. Demo identity is persisted in the audit trail, so every later quote and reservation operation for that request remains on the fake provider even when the deployment is configured for CALL-E.
-The backend also defaults to `PORTFOLIO_DEMO_ONLY=true`, which blocks real CALL-E dispatch even if live-provider settings are accidentally present. Demo request creation is throttled per client as a lightweight abuse safeguard.
+## Fake provider scenarios
 
-### What remains simulated
+Demo leads only accept fictional `+1202555010X` numbers. The last digit selects the scenario:
 
-- Supplier identities, quote facts, prices, availability, warranties, and reservation references are fictional fixtures.
-- The demo performs no phone call, payment, purchase, or external network operation.
-- The hardcoded quote fixture is exact only for `TEST-ALT-CLIO-2019-001`. A custom reference produces no false exact match and may correctly yield no eligible quote.
-- Reference-specific knowledge is included only when its reference matches the request; general procurement policy remains available independently.
+| Number | Outcome | Final status | Band |
+|---|---|---|---|
+| `+12025550101` | cash, 0–3 months, budget fits, 2 areas, decision maker, viewing requested | `completed` (+ viewing) | hot (100) |
+| `+12025550102` | needs mortgage, 3–6 months, budget confirmed, 1 area | `completed` | warm (60) |
+| `+12025550103` | 12+ months, unknown financing | `completed` | cold (0) |
+| `+12025550104` | no answer | `unreached` | unreached |
+| `+12025550105` | opt-out during call | `opted_out` | do_not_contact |
+| `+12025550106` | wrong number | `completed` | invalid |
+| `+12025550107` | AI disclosure **not** delivered (provider bug fixture) | `qualified` (flagged, no viewing) | hot |
+| any other | call failed | `call_failed` | — |
 
-### Production limitations
+### What is simulated
 
-- Real CALL-E requests remain separately guarded by server-side mode, live-enable, recipient allowlist, E.164, approval, and idempotency checks.
-- This portfolio build has no user-account authorization. It is suitable only for fictional demo data; production procurement would require authenticated users, tenant isolation, durable distributed rate limiting, and a retention policy.
-- The included demo throttle is process-local. Configure an edge or gateway rate limit before exposing a horizontally scaled deployment.
-- Fictional requests persist in the configured database until they are removed by an operator; automated retention is not implemented.
-- CALL-E completion is polled by the backend; there is no background worker or webhook-driven refresh in this demo architecture.
-- The resume shortcut is browser-local. A request can always be reopened directly when its ID is known.
+Everything about the call. Phase 1 has no telephony, no Vapi, ElevenLabs, WhatsApp, email,
+calendar, CRM or Facebook integration. Viewing slots are free text from the (fake) call; an
+agent confirms them. No retries, quiet hours, duplicate-lead handling or auth yet (Phase 3+).
+
+## API
+
+`GET /health`, `GET /api/v1/runtime`, `POST /api/v1/leads`, `POST /api/v1/demo/leads`,
+`GET /api/v1/leads/{id}`, `POST /api/v1/leads/{id}/start-qualification`,
+`GET /api/v1/leads/{id}/{workflow|activity|call-attempts|qualification|viewing}`.
+
+Every lead route accepts an optional `agency_id` query parameter; a mismatch returns 404.
 
 ## Local setup
 
-Prerequisites: Python 3.11+, Node.js 20+, and PostgreSQL when using database-backed retrieval.
-
-### Backend
-
 ```bash
 python -m venv backend/.venv
-backend/.venv/Scripts/python -m pip install -r backend/requirements.txt
-```
-
-Create `backend/.env` with placeholder or local-only values:
-
-```dotenv
-APP_ENV=development
-CORS_ALLOWED_ORIGINS=http://localhost:3000
-DATABASE_URL=postgresql+psycopg://<user>:<password>@<host>:<port>/<database>
-PORTFOLIO_DEMO_ONLY=true
-DEMO_CREATE_RATE_LIMIT=10
-DEMO_CREATE_RATE_WINDOW_SECONDS=3600
-RAG_MODE=disabled
-RAG_EMBEDDING_PROVIDER=fastembed
-RAG_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
-RAG_EMBEDDING_CACHE_DIR=<local-cache-directory>
-CALL_PROVIDER_MODE=fake
-CALLE_API_KEY=<server-side-api-key>
-CALLE_BASE_URL=https://api.heycall-e.com
-CALLE_LIVE_ENABLED=false
-CALLE_ALLOWED_RECIPIENTS=<comma-separated-e164-allowlist>
-CALLE_RECIPIENT_REGION=<supported-region>
-CALLE_RECIPIENT_LOCALE=<supported-locale>
-```
-
-Start the API from the repository root:
-
-```bash
+backend/.venv/Scripts/python -m pip install -r backend/requirements.txt   # Windows path
+cp backend/.env.example backend/.env
+backend/.venv/Scripts/python -m alembic upgrade head    # creates backend/leadvoice.db
 backend/.venv/Scripts/python -m uvicorn backend.app.main:app --reload
 ```
 
-For macOS or Linux, use `backend/.venv/bin/python` instead.
-
-### Frontend
+Try it out (portfolio mode is on by default):
 
 ```bash
-cd frontend
-npm install
+curl -X POST localhost:8000/api/v1/demo/leads -H "Content-Type: application/json" \
+  -d '{"full_name":"Fictional Buyer","phone_e164":"+12025550101","source_ref":"DEMO-LISTING-001","listing_price_min":"420000","listing_price_max":"480000","currency":"USD"}'
+curl -X POST localhost:8000/api/v1/leads/<id>/start-qualification
+curl localhost:8000/api/v1/leads/<id>/qualification
 ```
 
-Create `frontend/.env.local`:
-
-```dotenv
-NEXT_PUBLIC_API_URL=http://localhost:8000
-```
-
-Then start the app:
-
-```bash
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000).
+Migrations: `0001_leadvoice_baseline` → `0002_knowledge_chunks` (pgvector on PostgreSQL,
+JSON fallback on SQLite; downgrade never drops the `vector` extension).
 
 ## Verification
 
 ```bash
-backend/.venv/Scripts/python -m pytest backend/tests
-cd frontend
-npm test
-npm run lint
-npm run typecheck
-npm run build
+python -m pytest -q backend/tests
 ```
+
+SQLite in-memory, no network. Set `TEST_DATABASE_URL` to a **disposable local** Postgres to
+also run the Postgres migration round-trip. `docs/PHASE_1_INVARIANTS.md` maps every
+SupplyScout safety test to its LeadVoice replacement.

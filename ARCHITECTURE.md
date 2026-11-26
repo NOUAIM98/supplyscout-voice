@@ -1,3 +1,5 @@
+> **Note:** This document describes the SupplyScout Voice era (auto-parts procurement). LeadVoice Phase 1 replaced the domain; see README.md and docs/PHASE_1_INVARIANTS.md.
+
 # SupplyScout Voice MVP Architecture
 
 This document defines the implementation architecture for the scope locked in `MVP.md`. If this document and `MVP.md` conflict, `MVP.md` wins. This phase defines architecture only; it does not authorize implementation or scope expansion.
