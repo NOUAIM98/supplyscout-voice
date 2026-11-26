@@ -4,13 +4,10 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import KnowledgeChunk
+from ..db.models import KNOWLEDGE_SOURCE_TYPES, KnowledgeChunk
 from .embeddings import validate_embedding
 
-SOURCE_TYPES = {
-    "part_reference_note", "vehicle_compatibility", "substitution_rule",
-    "procurement_policy", "call_policy",
-}
+SOURCE_TYPES = set(KNOWLEDGE_SOURCE_TYPES)
 
 
 class KnowledgeRepository:
@@ -24,7 +21,7 @@ class KnowledgeRepository:
     def add_chunk(self, *, source_type: str, source_ref: str, title: str,
                   content: str, embedding: list[float], metadata_json: dict) -> KnowledgeChunk:
         if source_type not in SOURCE_TYPES or metadata_json.get("curated") is not True:
-            raise ValueError("Only curated reference/policy knowledge is accepted")
+            raise ValueError("Only curated listing/area/policy knowledge is accepted")
         if not content.strip() or len(content) > 2000:
             raise ValueError("Curated chunks must contain 1–2000 characters")
         validate_embedding(embedding)

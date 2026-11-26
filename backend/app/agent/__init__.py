@@ -1,4 +1,4 @@
-from .graph import ProcurementAgent
-from .state import ProcurementAgentState
+from .graph import LeadAgent
+from .state import LeadAgentState
 
-__all__ = ["ProcurementAgent", "ProcurementAgentState"]
+__all__ = ["LeadAgent", "LeadAgentState"]

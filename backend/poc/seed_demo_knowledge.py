@@ -1,4 +1,4 @@
-"""Explicit SQLite fake-RAG seed; never contacts CALL-E or an embedding service."""
+"""Explicit SQLite fake-RAG seed; never contacts a call provider or an embedding service."""
 from pathlib import Path
 import sys
 

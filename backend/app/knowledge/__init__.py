@@ -1,1 +1,1 @@
-"""Curated context only. Supplier conversations own all live quote facts."""
+"""Curated agency context only. The lead owns every fact about the lead."""

@@ -1,83 +1,59 @@
 from langgraph.graph import END, START, StateGraph
 
-from .nodes import AgentDependencies, ProcurementNodes
-from .state import ProcurementAgentState
+from .nodes import AgentDependencies, LeadNodes
+from .state import LeadAgentState
 
 
-class ProcurementAgent:
+class LeadAgent:
+    """Re-entered per HTTP call; state is rebuilt from the DB and routed from START."""
+
     def __init__(self, dependencies: AgentDependencies) -> None:
-        nodes = ProcurementNodes(dependencies)
-        builder = StateGraph(ProcurementAgentState)
-        builder.add_node("context_retrieval", nodes.context_retrieval)
-        builder.add_node("call_preview", nodes.call_preview)
-        builder.add_node("awaiting_quote_approval", nodes.awaiting_quote_approval)
-        builder.add_node("dispatch_supplier_calls", nodes.dispatch_supplier_calls)
-        builder.add_node("normalize_quotes", nodes.normalize_quotes)
-        builder.add_node("rank_quotes", nodes.rank_quotes)
-        builder.add_node("awaiting_human_selection", nodes.awaiting_human_selection)
-        builder.add_node("reservation_preview", nodes.reservation_preview)
-        builder.add_node(
-            "awaiting_reservation_approval", nodes.awaiting_reservation_approval
-        )
-        builder.add_node("reservation_call", nodes.reservation_call)
-        builder.add_node("completed", nodes.completed)
+        nodes = LeadNodes(dependencies)
+        builder = StateGraph(LeadAgentState)
+        builder.add_node("check_call_allowed", nodes.check_call_allowed)
+        builder.add_node("dispatch_qualification_call", nodes.dispatch_qualification_call)
+        builder.add_node("store_qualification", nodes.store_qualification)
+        builder.add_node("score_lead", nodes.score_lead)
+        builder.add_node("request_viewing", nodes.request_viewing)
+        builder.add_node("complete", nodes.complete)
 
+        builder.add_conditional_edges(START, self._entry, {
+            "check_call_allowed": "check_call_allowed",
+            "dispatch_qualification_call": "dispatch_qualification_call",
+            "stop": END,
+        })
         builder.add_conditional_edges(
-            START,
-            self._next_step,
-            {
-                "context_retrieval": "context_retrieval",
-                "dispatch_supplier_calls": "dispatch_supplier_calls",
-                "normalize_quotes": "normalize_quotes",
-                "reservation_preview": "reservation_preview",
-                "reservation_call": "reservation_call",
-                "stop": END,
-            },
+            "check_call_allowed",
+            lambda s: "dispatch" if s["workflow_status"] == "call_queued" else "stop",
+            {"dispatch": "dispatch_qualification_call", "stop": END},
         )
-        builder.add_edge("context_retrieval", "call_preview")
-        builder.add_edge("call_preview", "awaiting_quote_approval")
-        builder.add_edge("awaiting_quote_approval", END)
         builder.add_conditional_edges(
-            "dispatch_supplier_calls",
-            lambda state: "normalize_quotes" if state["quotes"] else "stop",
-            {"normalize_quotes": "normalize_quotes", "stop": END},
-        )
-        builder.add_edge("normalize_quotes", "rank_quotes")
-        builder.add_edge("rank_quotes", "awaiting_human_selection")
-        builder.add_edge("awaiting_human_selection", END)
-        builder.add_edge("reservation_preview", "awaiting_reservation_approval")
-        builder.add_edge("awaiting_reservation_approval", END)
-        builder.add_conditional_edges(
-            "reservation_call",
-            lambda state: "completed"
-            if (state.get("reservation_result") or {}).get("outcome") != "calling"
+            "dispatch_qualification_call",
+            lambda s: "store" if s["workflow_status"] == "call_in_progress" and s.get("outcome")
             else "stop",
-            {"completed": "completed", "stop": END},
+            {"store": "store_qualification", "stop": END},
         )
-        builder.add_edge("completed", END)
+        builder.add_edge("store_qualification", "score_lead")
+        builder.add_conditional_edges("score_lead", self._after_score, {
+            "request_viewing": "request_viewing", "complete": "complete", "stop": END,
+        })
+        builder.add_edge("request_viewing", "complete")
+        builder.add_edge("complete", END)
         self.graph = builder.compile()
 
-    def initial_state(self, sourcing_request_id: str) -> ProcurementAgentState:
+    @staticmethod
+    def initial_state(lead_id: str) -> LeadAgentState:
         return {
-            "sourcing_request_id": sourcing_request_id,
-            "workflow_status": "request_created",
-            "quote_call_approved": False,
-            "quotes": [],
-            "ranking": [],
-            "recommended_quote_id": None,
-            "selected_quote_id": None,
-            "reservation_approved": False,
-            "reservation_result": None,
-            "errors": [],
+            "lead_id": lead_id, "workflow_status": "lead_received", "outcome": None,
+            "score": None, "score_band": None, "compliance_flags": [],
+            "blocked_reason": None, "viewing_id": None, "errors": [],
             "knowledge_chunk_ids": [],
         }
 
-    def run(self, state: ProcurementAgentState) -> ProcurementAgentState:
+    def run(self, state: LeadAgentState) -> LeadAgentState:
         return self.graph.invoke(state)
 
-    def run_with_transitions(
-        self, state: ProcurementAgentState
-    ) -> tuple[ProcurementAgentState, list[str]]:
+    def run_with_transitions(self, state: LeadAgentState) -> tuple[LeadAgentState, list[str]]:
         current = dict(state)
         transitions = []
         for event in self.graph.stream(state, stream_mode="updates"):
@@ -88,16 +64,19 @@ class ProcurementAgent:
         return current, transitions
 
     @staticmethod
-    def _next_step(state: ProcurementAgentState) -> str:
+    def _entry(state: LeadAgentState) -> str:
         status = state["workflow_status"]
-        if status == "request_created":
-            return "context_retrieval"
-        if status == "awaiting_quote_approval" and state["quote_call_approved"]:
-            return "dispatch_supplier_calls"
-        if status == "awaiting_human_selection" and state["selected_quote_id"]:
-            return "reservation_preview"
-        if status == "awaiting_reservation_approval" and state["reservation_approved"]:
-            return "reservation_call"
-        if status == "supplier_calls_dispatched":
-            return "normalize_quotes"
+        if status == "lead_received":
+            return "check_call_allowed"
+        if status == "call_queued":
+            return "dispatch_qualification_call"
         return "stop"
+
+    @staticmethod
+    def _after_score(state: LeadAgentState) -> str:
+        if state["workflow_status"] != "qualified" or state.get("compliance_flags"):
+            return "stop"
+        outcome = state.get("outcome") or {}
+        if state.get("score_band") != "invalid" and outcome.get("viewing_requested") == "yes":
+            return "request_viewing"
+        return "complete"

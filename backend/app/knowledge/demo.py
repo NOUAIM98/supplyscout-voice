@@ -1,84 +1,52 @@
-import json
-
+"""Fictional agency demo corpus. Curated context only — the lead owns all facts."""
 from sqlalchemy import select
 
 from ..db.models import KnowledgeChunk
 from .embeddings import EmbeddingProvider
 from .repository import KnowledgeRepository
 
-DEMO_REFERENCE = "TEST-ALT-CLIO-2019-001"
+DEMO_LISTING = "DEMO-LISTING-001"
+DEMO_LISTING_2 = "DEMO-LISTING-002"
 
+# (source_type, source_ref, title, content, listing_ref)
 DEMO_KNOWLEDGE = [
-    ("part_reference_note", "demo:clio:reference:v1", "Fictional demo reference",
-     "TEST-ALT-CLIO-2019-001 is the exact requested fictional demo reference for "
-     "the 2019 Renault Clio alternator scenario; it is not a real OEM compatibility claim."),
-    ("vehicle_compatibility", "demo:clio:compatibility:v1", "Compatibility confirmation policy",
-     "For the Renault Clio alternator quote, prefer explicit exact reference confirmation "
-     "over inferred vehicle compatibility. Ask a short clarification when uncertain."),
-    ("substitution_rule", "demo:clio:substitution:v1", "Alternative reference policy",
-     "For TEST-ALT-CLIO-2019-001 Renault Clio alternator substitution, an alternative "
-     "reference must not be treated as an exact match unless explicitly confirmed."),
-    ("procurement_policy", "demo:quote:safety:v1", "Quote collection only",
-     "During quote collection do not purchase, pay, order, reserve, or commit. "
-     "Supplier selection and a separate reservation approval remain human decisions."),
-    ("call_policy", "demo:quote:uncertainty:v1", "Unknown supplier facts remain unknown",
-     "Unknown supplier facts must remain unknown. Ask the supplier about stock, price, "
-     "warranty and delivery; never infer these from reference or policy knowledge."),
+    ("property_listing", "demo:listing:001:v1", "Fictional harbour apartment",
+     "DEMO-LISTING-001 is a fictional 2-bedroom harbour apartment listed between 420000 "
+     "and 480000 USD in the fictional Demo Harbour area. Not a real property.",
+     DEMO_LISTING),
+    ("property_listing", "demo:listing:002:v1", "Fictional old town villa",
+     "DEMO-LISTING-002 is a fictional 4-bedroom villa listed between 900000 and 1100000 "
+     "USD in the fictional Demo Old Town area. Not a real property.",
+     DEMO_LISTING_2),
+    ("area_note", "demo:area:harbour:v1", "Demo Harbour area note",
+     "Demo Harbour is a fictional waterfront area used only for demos. Do not describe "
+     "schools, safety or prices as facts; offer to have an agent follow up.", None),
+    ("agency_policy", "demo:agency:policy:v1", "Agency commitment policy",
+     "The assistant never states prices beyond the listing range, never offers discounts, "
+     "and never confirms a viewing time. It records a preferred slot for an agent to "
+     "confirm.", None),
+    ("call_policy", "demo:call:policy:v1", "AI disclosure and opt-out policy",
+     "Open every call by stating that the caller is an AI assistant for the agency and "
+     "that the call may be recorded. If the person asks for no further calls, confirm "
+     "the opt-out and end the call. Unknown answers stay unknown.", None),
 ]
 
 
-def demo_context_preview(requested_reference: str | None, top_k: int = 4) -> dict:
-    """Return bounded, in-memory demo context without requiring embeddings or a service."""
-    chunks = []
-    for source_type, source_ref, title, content in DEMO_KNOWLEDGE:
-        reference_specific = source_type in {"part_reference_note", "substitution_rule"}
-        if reference_specific and requested_reference != DEMO_REFERENCE:
-            continue
-        chunks.append({
-            "id": source_ref,
-            "source_type": source_type,
-            "source_ref": source_ref,
-            "title": title,
-            "snippet": content[:240],
-            "scope": "reference_specific" if reference_specific else "general",
-            "content": content,
-        })
-        if len(chunks) == top_k:
-            break
-    public_chunks = [{key: value for key, value in chunk.items() if key != "content"}
-                     for chunk in chunks]
-    task_context = (
-        "Curated fictional demo context only, not live supplier evidence. Confirm facts "
-        "with the supplier. Unknown stays unknown. Do not purchase, pay, order, reserve "
-        "or commit.\n<knowledge_context>"
-        f"{json.dumps(chunks, ensure_ascii=False)}</knowledge_context>"
-    )
-    return {"mode": "demo", "chunks": public_chunks, "task_context": task_context,
-            "call_started": False}
-
-
 def seed_demo(repository: KnowledgeRepository, embeddings: EmbeddingProvider) -> int:
-    """Explicit, idempotent seed. Never imports real-call artifacts or quotes."""
+    """Explicit, idempotent seed. Never imports real call artifacts or lead data."""
     added = 0
-    for kind, ref, title, content in DEMO_KNOWLEDGE:
+    for kind, ref, title, content, listing in DEMO_KNOWLEDGE:
         existing = repository.session.scalar(
             select(KnowledgeChunk).where(KnowledgeChunk.source_ref == ref)
         )
-        reference = DEMO_REFERENCE if kind in {"part_reference_note", "substitution_rule"} else None
         if existing:
-            if reference and existing.metadata_json.get("requested_reference") != reference:
-                existing.metadata_json = {
-                    **existing.metadata_json,
-                    "requested_reference": reference,
-                }
             continue
         repository.add_chunk(
             source_type=kind, source_ref=ref, title=title, content=content,
             embedding=embeddings.embed_documents([content])[0],
             metadata_json={
-                "curated": True,
-                "demo": True,
-                **({"requested_reference": reference} if reference else {}),
+                "curated": True, "demo": True,
+                **({"listing_ref": listing} if listing else {}),
             },
         )
         added += 1

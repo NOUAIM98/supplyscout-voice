@@ -12,7 +12,7 @@ def main() -> None:
         settings.rag_embedding_model,
         settings.rag_embedding_cache_dir,
     )
-    provider.embed_query("SupplyScout semantic model startup check")
+    provider.embed_query("LeadVoice semantic model startup check")
     print("Semantic embedding model ready")
 
 

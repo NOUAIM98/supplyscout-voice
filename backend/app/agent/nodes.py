@@ -1,23 +1,33 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from ..db.models import CallAttempt, Reservation, SourcingRequest, SupplierQuote
-from ..db.repositories import AuditRepository, CallAttemptRepository, QuoteRepository
-from ..db.repositories import ReservationRepository, SourcingRequestRepository
-from ..db.repositories import SupplierRepository
-from ..domain.ranking import rank_quotes
-from ..providers.calls.base import CallProvider
-from ..providers.calls.calle import CalleCallProvider
-from ..providers.calls.guard import assert_live_call_allowed
 from ..config import settings
-from ..knowledge.service import build_retriever, compose_quote_context, load_context
-from .state import ProcurementAgentState
+from ..db.base import utc_now
+from ..db.models import CallAttempt, Lead, QualificationResult, Viewing
+from ..db.repositories import AuditRepository, CallAttemptRepository, LeadRepository
+from ..db.repositories import QualificationRepository, SuppressionRepository, ViewingRepository
+from ..domain.scoring import score_lead
+from ..knowledge.service import build_retriever, compose_call_context, load_context
+from ..providers.calls.base import CALL_STATUSES, CallProvider, outcome_is_valid
+from ..providers.calls.guard import LiveCallBlocked, assert_call_allowed
+from .state import LeadAgentState
 
 
 logger = logging.getLogger(__name__)
+
+RESULT_FIELDS = (
+    "reached", "ai_disclosure_delivered", "recording_notice_delivered", "opt_out_requested",
+    "wrong_number", "budget_min", "budget_max", "budget_currency", "budget_confirmed",
+    "areas", "property_type", "bedrooms_min", "timeline", "financing", "purpose",
+    "is_decision_maker", "viewing_requested", "call_language", "summary",
+)
+
+
+def idempotency_key(lead_id: str) -> str:
+    return f"leadvoice:qualification:{lead_id}"
 
 
 @dataclass
@@ -26,255 +36,138 @@ class AgentDependencies:
     provider: CallProvider
 
 
-class ProcurementNodes:
+class LeadNodes:
     def __init__(self, dependencies: AgentDependencies) -> None:
         self.dependencies = dependencies
-        self.requests = SourcingRequestRepository(dependencies.session)
-        self.suppliers = SupplierRepository(dependencies.session)
-        self.quotes = QuoteRepository(dependencies.session)
-        self.reservations = ReservationRepository(dependencies.session)
-        self.attempts = CallAttemptRepository(dependencies.session)
-        self.audit = AuditRepository(dependencies.session)
+        session = dependencies.session
+        self.leads = LeadRepository(session)
+        self.attempts = CallAttemptRepository(session)
+        self.results = QualificationRepository(session)
+        self.viewings = ViewingRepository(session)
+        self.suppressions = SuppressionRepository(session)
+        self.audit = AuditRepository(session)
 
-    def context_retrieval(self, state: ProcurementAgentState) -> dict:
-        request = self._request(state)
-        retriever = build_retriever(self.dependencies.session)
-        chunks = retriever.retrieve(request) if retriever else []
-        request.knowledge_chunk_ids = [chunk.id for chunk in chunks]
-        request.status = "context_retrieval"
-        self.audit.record(request.id, "knowledge_retrieved", {"chunk_count": len(chunks)})
-        return {"workflow_status": "context_retrieval", "knowledge_chunk_ids": request.knowledge_chunk_ids}
-
-    def call_preview(self, state: ProcurementAgentState) -> dict:
-        request = self._request(state)
-        request.status = "call_preview"
-        self.audit.record(request.id, "preview_generated", {"knowledge_chunk_ids": request.knowledge_chunk_ids})
-        return {"workflow_status": "call_preview"}
-
-    def awaiting_quote_approval(self, state: ProcurementAgentState) -> dict:
-        self._request(state).status = "awaiting_quote_approval"
-        return {"workflow_status": "awaiting_quote_approval"}
-
-    def dispatch_supplier_calls(self, state: ProcurementAgentState) -> dict:
-        if not state["quote_call_approved"]:
-            return {
-                "workflow_status": "awaiting_quote_approval",
-                "errors": ["Explicit quote-call approval is required."],
-            }
-        request = self._request(state)
-        if not self.audit.exists(request.id, "quote_calls_approved"):
-            self.audit.record(request.id, "quote_calls_approved")
-        stored_quotes = []
-        for supplier in self.suppliers.assigned_to(request.id):
-            key = f"supplyscout:quote:{request.id}:{supplier.id}"
-            existing = self.attempts.for_operation(key)
-            if existing:
-                continue
-            if self.dependencies.provider.mode == "calle":
-                assert_live_call_allowed(
-                    self.dependencies.session, settings, request, supplier, "quote"
-                )
-                attempt = existing or self.attempts.add(CallAttempt(
-                    id=str(uuid4()), sourcing_request_id=request.id,
-                    supplier_id=supplier.id, call_type="quote",
-                    logical_idempotency_key=key, attempt_number=1, status="queued",
-                ))
-                self.dependencies.session.flush()
-                try:
-                    response = self._calle().start_quote_call(
-                        request,
-                        supplier,
-                        knowledge_context=compose_quote_context(
-                            load_context(self.dependencies.session, request.knowledge_chunk_ids)
-                        ),
-                    )
-                    call_id = response.get("id")
-                    if not isinstance(call_id, str) or not call_id:
-                        attempt.status = "failed"
-                        raise RuntimeError("CALL-E did not return a call identifier")
-                    attempt.provider_call_id = call_id
-                    attempt.status = self._provider_status(response)
-                    self.audit.record(request.id, "call_dispatched", {"call_type": "quote"})
-                except Exception as exc:
-                    logger.exception(
-                        "CALL-E quote dispatch failed request_id=%s exception_type=%s exception_message=%s",
-                        request.id,
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                    attempt.status = "failed"
-                    self.audit.record(request.id, "call_dispatch_failed", {"call_type": "quote"})
-                continue
-            attempt = CallAttempt(
-                id=str(uuid4()), sourcing_request_id=request.id, supplier_id=supplier.id,
-                call_type="quote", logical_idempotency_key=key, attempt_number=1,
-                status="started",
+    def check_call_allowed(self, state: LeadAgentState) -> dict:
+        lead = self._lead(state)
+        try:
+            assert_call_allowed(
+                self.dependencies.session, settings, lead,
+                provider_mode=self.dependencies.provider.mode,
             )
-            self.attempts.add(attempt)
-            self.audit.record(request.id, "supplier_call_started", {"supplier_id": supplier.id})
-            context = compose_quote_context(load_context(self.dependencies.session, request.knowledge_chunk_ids))
-            quote = self.dependencies.provider.create_quote_call(request, supplier, knowledge_context=context)
-            stored_quotes.append(self.quotes.add(quote))
-            attempt.status = "completed"
-            self.audit.record(request.id, "supplier_call_completed", {"supplier_id": supplier.id})
-            self.audit.record(request.id, "structured_quote_stored", {"quote_id": quote.id})
-        request.status = "supplier_calls_dispatched"
+        except LiveCallBlocked as exc:
+            lead.status = "blocked"
+            self.audit.record(lead.id, "call_blocked", {"reason": exc.code})
+            return {"workflow_status": "blocked", "blocked_reason": exc.code, "errors": [str(exc)]}
+        lead.status = "call_queued"
+        self.audit.record(lead.id, "call_queued")
+        return {"workflow_status": "call_queued", "blocked_reason": None, "errors": []}
+
+    def dispatch_qualification_call(self, state: LeadAgentState) -> dict:
+        lead = self._lead(state)
+        key = idempotency_key(lead.id)
+        if self.attempts.for_operation(key) is not None:
+            # Exactly one logical attempt per lead in Phase 1.
+            return {"workflow_status": lead.status, "outcome": None}
+        retriever = build_retriever(self.dependencies.session)
+        chunks = retriever.retrieve(lead) if retriever else []
+        lead.knowledge_chunk_ids = [chunk.id for chunk in chunks]
+        self.audit.record(lead.id, "knowledge_retrieved", {"chunk_count": len(chunks)})
+        attempt = self.attempts.add(CallAttempt(
+            id=str(uuid4()), lead_id=lead.id, call_type="qualification",
+            logical_idempotency_key=key, attempt_number=1, status="queued",
+        ))
+        self.dependencies.session.flush()
+        lead.status = "call_in_progress"
+        self.audit.record(lead.id, "call_dispatched", {"provider_mode": self.dependencies.provider.mode})
+        context = compose_call_context(load_context(self.dependencies.session, lead.knowledge_chunk_ids))
+        # Phase 3: retry scheduling for failed/no-answer attempts hooks in here.
+        try:
+            outcome = self.dependencies.provider.start_qualification_call(
+                lead, knowledge_context=context
+            )
+        except Exception as exc:
+            # Exception text may echo call payloads; log the type only.
+            logger.error(
+                "Qualification dispatch failed lead_id=%s exception_type=%s",
+                lead.id, type(exc).__name__,
+            )
+            return self._fail(lead, attempt, "call_dispatch_failed")
+        if not outcome_is_valid(outcome):
+            return self._fail(lead, attempt, "call_result_invalid")
+        attempt.provider_call_id = outcome.provider_call_id
+        if outcome.call_status == "failed":
+            return self._fail(lead, attempt, "call_failed")
+        if outcome.call_status not in CALL_STATUSES:
+            attempt.status = "in_progress"
+            self.audit.record(lead.id, "call_status_pending")
+            return {"workflow_status": "call_in_progress", "outcome": None,
+                    "knowledge_chunk_ids": lead.knowledge_chunk_ids}
+        attempt.status = outcome.call_status
+        self.audit.record(lead.id, "call_completed", {"call_status": outcome.call_status})
         return {
-            "workflow_status": "supplier_calls_dispatched",
-            "quotes": [quote.id for quote in stored_quotes],
-            "errors": [],
+            "workflow_status": "call_in_progress",
+            "outcome": {**asdict(outcome), "call_attempt_id": attempt.id},
+            "knowledge_chunk_ids": lead.knowledge_chunk_ids,
         }
 
-    def normalize_quotes(self, state: ProcurementAgentState) -> dict:
-        request = self._request(state)
-        request.status = "quotes_normalized"
-        quotes = self.quotes.list_for_request(request.id)
-        self.audit.record(request.id, "quotes_normalized", {"quote_count": len(quotes)})
-        return {"workflow_status": "quotes_normalized", "quotes": [q.id for q in quotes]}
+    def store_qualification(self, state: LeadAgentState) -> dict:
+        lead = self._lead(state)
+        outcome = state["outcome"] or {}
+        result = self.results.add(QualificationResult(
+            id=str(uuid4()), lead_id=lead.id, call_attempt_id=outcome.get("call_attempt_id"),
+            score_reasons=[], **{name: outcome[name] for name in RESULT_FIELDS},
+        ))
+        lead.status = "qualified" if result.reached == "yes" else "unreached"
+        self.audit.record(lead.id, "qualification_stored", {"reached": result.reached})
+        return {"workflow_status": lead.status}
 
-    def rank_quotes(self, state: ProcurementAgentState) -> dict:
-        request = self._request(state)
-        quotes = self.quotes.list_for_request(request.id)
-        suppliers = {supplier.id: supplier for supplier in self.suppliers.assigned_to(request.id)}
-        ranking = [item.quote.id for item in rank_quotes(request, quotes, suppliers)]
-        if not ranking:
-            request.status = "awaiting_human_selection"
-            self.audit.record(request.id, "no_valid_quote")
-            return {
-                "workflow_status": "awaiting_human_selection",
-                "ranking": [],
-                "recommended_quote_id": None,
-                "errors": ["No eligible supplier quote is available."],
-            }
-        request.status = "ranked"
-        self.audit.record(request.id, "recommendation_generated", {"quote_id": ranking[0]})
-        return {"workflow_status": "ranked", "ranking": ranking, "recommended_quote_id": ranking[0]}
+    def score_lead(self, state: LeadAgentState) -> dict:
+        lead = self._lead(state)
+        result = self.results.for_lead(lead.id)
+        scored = score_lead(lead, result)
+        result.score, result.score_band = scored.score, scored.band
+        result.score_reasons, result.scoring_version = scored.reasons, scored.version
+        self.audit.record(lead.id, "lead_scored", {
+            "score": scored.score, "band": scored.band, "version": scored.version,
+        })
+        update = {"score": scored.score, "score_band": scored.band, "compliance_flags": []}
+        if scored.band == "do_not_contact":
+            self.suppressions.suppress(lead.agency_id, lead.phone_e164, "opt_out_on_call")
+            lead.opted_out_at = utc_now()
+            lead.status = "opted_out"
+            self.audit.record(lead.id, "lead_opted_out", {"reason": "opt_out_on_call"})
+            return {**update, "workflow_status": "opted_out"}
+        if result.reached == "yes" and not result.ai_disclosure_delivered:
+            self.audit.record(lead.id, "compliance_flag_ai_disclosure_missing")
+            update["compliance_flags"] = ["ai_disclosure_missing"]
+        return {**update, "workflow_status": lead.status}
 
-    def awaiting_human_selection(self, state: ProcurementAgentState) -> dict:
-        self._request(state).status = "awaiting_human_selection"
-        return {"workflow_status": "awaiting_human_selection"}
+    def request_viewing(self, state: LeadAgentState) -> dict:
+        lead = self._lead(state)
+        viewing = self.viewings.add(Viewing(
+            id=str(uuid4()), lead_id=lead.id, status="requested",
+            preferred_slot_text=(state["outcome"] or {}).get("preferred_slot_text"),
+            source_ref=lead.source_ref,
+        ))
+        lead.status = "viewing_requested"
+        self.audit.record(lead.id, "viewing_requested")
+        return {"workflow_status": "viewing_requested", "viewing_id": viewing.id}
 
-    def reservation_preview(self, state: ProcurementAgentState) -> dict:
-        if not state["selected_quote_id"]:
-            return {"workflow_status": "awaiting_human_selection", "errors": ["Explicit supplier selection is required."]}
-        request = self._request(state)
-        quote = self.quotes.get(state["selected_quote_id"])
-        if quote is None:
-            return {"workflow_status": "awaiting_human_selection", "errors": ["Selected quote was not found."]}
-        request.selected_quote_id = quote.id
-        request.status = "reservation_preview"
-        if self.reservations.for_request(request.id) is None:
-            self.reservations.add(Reservation(
-                id=str(uuid4()), sourcing_request_id=request.id, supplier_quote_id=quote.id,
-                supplier_id=quote.supplier_id, status="pending_approval",
-            ))
-            self.audit.record(request.id, "offer_selected", {"quote_id": quote.id})
-            self.audit.record(request.id, "reservation_preview_prepared")
-        return {"workflow_status": "reservation_preview", "reservation_result": {"outcome": "pending_approval", "supplier_reference": None}, "errors": []}
-
-    def awaiting_reservation_approval(self, state: ProcurementAgentState) -> dict:
-        self._request(state).status = "awaiting_reservation_approval"
-        return {"workflow_status": "awaiting_reservation_approval"}
-
-    def reservation_call(self, state: ProcurementAgentState) -> dict:
-        if not state["reservation_approved"]:
-            return {"workflow_status": "awaiting_reservation_approval", "errors": ["Explicit reservation approval is required."]}
-        request = self._request(state)
-        quote = self._selected_quote(state)
-        supplier = {s.id: s for s in self.suppliers.assigned_to(request.id)}[quote.supplier_id]
-        reservation = self.reservations.for_request(request.id)
-        if reservation is None:
-            raise RuntimeError("Reservation preview is required")
-        if not self.audit.exists(request.id, "reservation_approved"):
-            self.audit.record(request.id, "reservation_approved")
-        key = f"supplyscout:reservation:{request.id}:{supplier.id}"
-        existing = self.attempts.for_operation(key)
-        if self.dependencies.provider.mode == "calle":
-            assert_live_call_allowed(
-                self.dependencies.session, settings, request, supplier, "reservation"
-            )
-            if existing:
-                reservation.status = existing.status
-                request.status = "reservation_call"
-                return {"workflow_status": "reservation_call", "reservation_result": {"outcome": reservation.status, "supplier_reference": reservation.reservation_reference}, "errors": []}
-            attempt = existing or self.attempts.add(CallAttempt(
-                id=str(uuid4()), sourcing_request_id=request.id,
-                supplier_id=supplier.id, call_type="reservation",
-                logical_idempotency_key=key, attempt_number=1, status="queued",
-            ))
-            self.dependencies.session.flush()
-            try:
-                response = self._calle().start_reservation_call(request, quote, supplier)
-                call_id = response.get("id")
-                if not isinstance(call_id, str) or not call_id:
-                    attempt.status = "failed"
-                    reservation.status = "failed"
-                    raise RuntimeError("CALL-E did not return a call identifier")
-                attempt.provider_call_id = call_id
-                attempt.status = self._provider_status(response)
-                reservation.status = "calling"
-                request.status = "reservation_call"
-                self.audit.record(request.id, "reservation_call_started")
-                self.audit.record(request.id, "reservation_call_dispatched")
-                return {"workflow_status": "reservation_call", "reservation_result": {"outcome": "calling", "supplier_reference": None}, "errors": []}
-            except Exception as exc:
-                logger.exception(
-                    "CALL-E reservation dispatch failed request_id=%s exception_type=%s exception_message=%s",
-                    request.id,
-                    type(exc).__name__,
-                    str(exc),
-                )
-                attempt.status = "failed"
-                reservation.status = "failed"
-                request.status = "reservation_call"
-                self.audit.record(request.id, "reservation_call_failed")
-                return {"workflow_status": "reservation_call", "reservation_result": {"outcome": "failed", "supplier_reference": None}, "errors": ["Reservation call dispatch failed."]}
-        self.audit.record(request.id, "reservation_call_started")
-        attempt = CallAttempt(
-            id=str(uuid4()), sourcing_request_id=request.id, supplier_id=supplier.id,
-            call_type="reservation",
-            logical_idempotency_key=key,
-            attempt_number=1, status="started",
-        )
-        self.attempts.add(attempt)
-        result = self.dependencies.provider.create_reservation_call(
-            request, quote, supplier, approved=True
-        )
-        attempt.status = "completed"
-        reservation.status = str(result["outcome"])
-        reservation.reservation_reference = result["supplier_reference"]
-        request.status = "reservation_call"
-        self.audit.record(request.id, "reservation_call_completed")
-        self.audit.record(request.id, "reservation_outcome_stored", {"outcome": reservation.status})
-        return {"workflow_status": "reservation_call", "reservation_result": result, "errors": []}
-
-    def completed(self, state: ProcurementAgentState) -> dict:
-        request = self._request(state)
-        request.status = "completed"
-        self.audit.record(request.id, "workflow_completed")
+    def complete(self, state: LeadAgentState) -> dict:
+        lead = self._lead(state)
+        lead.status = "completed"
+        self.audit.record(lead.id, "workflow_completed")
         return {"workflow_status": "completed"}
 
-    def _request(self, state: ProcurementAgentState) -> SourcingRequest:
-        request = self.requests.get(state["sourcing_request_id"])
-        if request is None:
-            raise KeyError(state["sourcing_request_id"])
-        return request
+    def _fail(self, lead: Lead, attempt: CallAttempt, event: str) -> dict:
+        attempt.status = "failed"
+        lead.status = "call_failed"
+        self.audit.record(lead.id, event)
+        return {"workflow_status": "call_failed", "outcome": None,
+                "errors": ["Qualification call failed."]}
 
-    def _selected_quote(self, state: ProcurementAgentState) -> SupplierQuote:
-        quote = self.quotes.get(str(state["selected_quote_id"]))
-        if quote is None:
-            raise KeyError(state["selected_quote_id"])
-        return quote
-
-    def _calle(self) -> CalleCallProvider:
-        provider = self.dependencies.provider
-        if not isinstance(provider, CalleCallProvider):
-            raise RuntimeError("CALL-E provider is unavailable")
-        return provider
-
-    @staticmethod
-    def _provider_status(response: dict) -> str:
-        status = response.get("status")
-        if status in {"failed", "no_answer"}:
-            return str(status)
-        return status if status in {"queued", "calling", "in_progress"} else "in_progress"
+    def _lead(self, state: LeadAgentState) -> Lead:
+        lead = self.leads.get(state["lead_id"])
+        if lead is None:
+            raise KeyError(state["lead_id"])
+        return lead
