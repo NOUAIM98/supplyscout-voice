@@ -1,3 +1,5 @@
+import socket
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -31,11 +33,27 @@ def override_get_db():
 @pytest.fixture(autouse=True)
 def isolated_database(monkeypatch) -> None:
     monkeypatch.setattr(routes.settings, "portfolio_demo_only", False)
+    # Never let a local backend/.env DATABASE_URL reach any test code path.
+    monkeypatch.setattr(routes.settings, "database_url", None)
+    routes._demo_create_attempts.clear()
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     app.dependency_overrides[get_db] = override_get_db
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def no_network(monkeypatch) -> None:
+    original_connect = socket.socket.connect
+
+    def external_connections_blocked(sock, address):
+        # Windows asyncio uses a loopback socketpair for its internal wakeup pipe.
+        if isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}:
+            return original_connect(sock, address)
+        raise AssertionError("No external network connection is allowed")
+
+    monkeypatch.setattr(socket.socket, "connect", external_connections_blocked)
 
 
 @pytest.fixture
