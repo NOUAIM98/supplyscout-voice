@@ -1,16 +1,19 @@
-"""Add curated knowledge; SQLite JSON is fake-test storage only."""
+"""Curated real-estate knowledge; SQLite JSON is fake-test storage only.
+
+Revision ID: 0002_knowledge_chunks
+Revises: 0001_leadvoice_baseline
+"""
 from alembic import op
 import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector
 
-revision = "e001_knowledge_chunks"
-down_revision = "549733be0747"
+revision = "0002_knowledge_chunks"
+down_revision = "0001_leadvoice_baseline"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("sourcing_requests", sa.Column("knowledge_chunk_ids", sa.JSON(), nullable=False, server_default="[]"))
     postgres = op.get_context().dialect.name == "postgresql"
     if postgres:
         op.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -26,8 +29,8 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.CheckConstraint(
-            "source_type IN ('part_reference_note', 'vehicle_compatibility', "
-            "'substitution_rule', 'procurement_policy', 'call_policy')",
+            "source_type IN ('property_listing', 'area_note', 'agency_policy', "
+            "'call_policy', 'faq')",
             name="ck_knowledge_source_type",
         ),
         sa.UniqueConstraint("source_ref", name="uq_knowledge_source_ref"),
@@ -35,6 +38,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_column("sourcing_requests", "knowledge_chunk_ids")
     op.drop_table("knowledge_chunks")
     # The vector extension may be shared by other tables/applications; retain it.

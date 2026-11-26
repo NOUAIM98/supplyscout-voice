@@ -1,102 +1,119 @@
+"""Repositories take agency_id where it applies so auth can be layered on later."""
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import AuditEvent, CallAttempt, Reservation, SourcingRequest
-from .models import SourcingRequestSupplier, Supplier, SupplierQuote
+from .models import Agency, AuditEvent, CallAttempt, Lead, QualificationResult
+from .models import SuppressionEntry, Viewing
 
 
-class SupplierRepository:
+class AlreadyRecorded(RuntimeError):
+    """A decision already written once cannot be overwritten."""
+
+
+class AgencyRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def add(self, supplier: Supplier) -> Supplier:
-        return self.session.merge(supplier)
+    def get(self, agency_id: str) -> Agency | None:
+        return self.session.get(Agency, agency_id)
 
-    def all(self) -> list[Supplier]:
-        return list(self.session.scalars(select(Supplier).order_by(Supplier.name)))
-
-    def assigned_to(self, request_id: str) -> list[Supplier]:
-        statement = (
-            select(Supplier)
-            .join(SourcingRequestSupplier)
-            .where(SourcingRequestSupplier.sourcing_request_id == request_id)
-            .order_by(Supplier.name)
-        )
-        return list(self.session.scalars(statement))
+    def add(self, agency: Agency) -> Agency:
+        self.session.add(agency)
+        return agency
 
 
-class SourcingRequestRepository:
+class LeadRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def add(self, request: SourcingRequest) -> SourcingRequest:
-        self.session.add(request)
-        return request
+    def add(self, lead: Lead) -> Lead:
+        self.session.add(lead)
+        return lead
 
-    def get(self, request_id: str) -> SourcingRequest | None:
-        return self.session.get(SourcingRequest, request_id)
+    def get(self, lead_id: str, agency_id: str | None = None) -> Lead | None:
+        lead = self.session.get(Lead, lead_id)
+        if lead is None or (agency_id is not None and lead.agency_id != agency_id):
+            return None
+        return lead
 
-    def assign_supplier(self, request_id: str, supplier_id: str) -> None:
-        self.session.add(SourcingRequestSupplier(
-            id=str(uuid4()), sourcing_request_id=request_id, supplier_id=supplier_id
+
+class SuppressionRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def suppress(self, agency_id: str, phone_e164: str, reason: str) -> SuppressionEntry:
+        existing = self.session.scalar(select(SuppressionEntry).where(
+            SuppressionEntry.agency_id == agency_id,
+            SuppressionEntry.phone_e164 == phone_e164,
         ))
+        if existing:
+            return existing
+        entry = SuppressionEntry(
+            id=str(uuid4()), agency_id=agency_id, phone_e164=phone_e164, reason=reason
+        )
+        self.session.add(entry)
+        return entry
 
-
-class QuoteRepository:
-    def __init__(self, session: Session) -> None:
-        self.session = session
-
-    def add(self, quote: SupplierQuote) -> SupplierQuote:
-        return self.session.merge(quote)
-
-    def list_for_request(self, request_id: str) -> list[SupplierQuote]:
+    def list_for_agency(self, agency_id: str) -> list[SuppressionEntry]:
         return list(self.session.scalars(
-            select(SupplierQuote).where(SupplierQuote.sourcing_request_id == request_id)
+            select(SuppressionEntry).where(SuppressionEntry.agency_id == agency_id)
         ))
 
-    def get(self, quote_id: str) -> SupplierQuote | None:
-        return self.session.get(SupplierQuote, quote_id)
 
-
-class ReservationRepository:
+class QualificationRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def add(self, reservation: Reservation) -> Reservation:
-        self.session.add(reservation)
-        return reservation
-
-    def for_request(self, request_id: str) -> Reservation | None:
+    def for_lead(self, lead_id: str) -> QualificationResult | None:
         return self.session.scalar(
-            select(Reservation).where(Reservation.sourcing_request_id == request_id)
+            select(QualificationResult).where(QualificationResult.lead_id == lead_id)
         )
+
+    def add(self, result: QualificationResult) -> QualificationResult:
+        if self.for_lead(result.lead_id) is not None:
+            raise AlreadyRecorded("Qualification result already recorded for this lead")
+        self.session.add(result)
+        return result
+
+
+class ViewingRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def for_lead(self, lead_id: str) -> Viewing | None:
+        return self.session.scalar(select(Viewing).where(Viewing.lead_id == lead_id))
+
+    def add(self, viewing: Viewing) -> Viewing:
+        if self.for_lead(viewing.lead_id) is not None:
+            raise AlreadyRecorded("Viewing already recorded for this lead")
+        self.session.add(viewing)
+        return viewing
 
 
 class AuditRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def record(self, request_id: str, event_type: str, payload: dict | None = None) -> AuditEvent:
+    def record(self, lead_id: str, event_type: str, payload: dict | None = None) -> AuditEvent:
         event = AuditEvent(
-            id=str(uuid4()), sourcing_request_id=request_id,
-            event_type=event_type, safe_payload=payload or {}
+            id=str(uuid4()), lead_id=lead_id, event_type=event_type, safe_payload=payload or {}
         )
         self.session.add(event)
         return event
 
-    def list_for_request(self, request_id: str) -> list[AuditEvent]:
+    def list_for_lead(self, lead_id: str) -> list[AuditEvent]:
         return list(self.session.scalars(
-            select(AuditEvent).where(AuditEvent.sourcing_request_id == request_id)
-            .order_by(AuditEvent.created_at)
+            select(AuditEvent).where(AuditEvent.lead_id == lead_id)
+            .order_by(AuditEvent.created_at, AuditEvent.id)
         ))
 
-    def exists(self, request_id: str, event_type: str) -> bool:
+    def exists(self, lead_id: str, event_type: str) -> bool:
+        self.session.flush()
         return self.session.scalar(
             select(AuditEvent.id).where(
-                AuditEvent.sourcing_request_id == request_id,
-                AuditEvent.event_type == event_type,
+                AuditEvent.lead_id == lead_id, AuditEvent.event_type == event_type,
             ).limit(1)
         ) is not None
 
@@ -109,10 +126,9 @@ class CallAttemptRepository:
         self.session.add(attempt)
         return attempt
 
-    def list_for_request(self, request_id: str) -> list[CallAttempt]:
+    def list_for_lead(self, lead_id: str) -> list[CallAttempt]:
         return list(self.session.scalars(
-            select(CallAttempt)
-            .where(CallAttempt.sourcing_request_id == request_id)
+            select(CallAttempt).where(CallAttempt.lead_id == lead_id)
             .order_by(CallAttempt.created_at, CallAttempt.id)
         ))
 

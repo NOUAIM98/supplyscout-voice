@@ -1,12 +1,26 @@
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
-from pgvector.sqlalchemy import Vector
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey
 from sqlalchemy import Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, utc_now
+
+
+LEAD_STATUSES = (
+    "lead_received", "call_queued", "call_in_progress", "qualified", "unreached",
+    "call_failed", "viewing_requested", "completed", "blocked", "opted_out",
+)
+VIEWING_STATUSES = ("requested", "confirmed", "cancelled", "no_show")
+KNOWLEDGE_SOURCE_TYPES = (
+    "property_listing", "area_note", "agency_policy", "call_policy", "faq",
+)
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN (" + ", ".join(f"'{value}'" for value in values) + ")"
 
 
 class TimestampMixin:
@@ -16,81 +30,68 @@ class TimestampMixin:
     )
 
 
-class Supplier(TimestampMixin, Base):
-    __tablename__ = "suppliers"
+class Agency(TimestampMixin, Base):
+    __tablename__ = "agencies"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
-    phone_e164: Mapped[str] = mapped_column(String(16), unique=True)
-    authorized_for_calls: Mapped[bool] = mapped_column(Boolean, default=False)
+    default_language: Mapped[str] = mapped_column(String(2))
+    country_code: Mapped[str] = mapped_column(String(2))
 
 
-class SourcingRequest(TimestampMixin, Base):
-    __tablename__ = "sourcing_requests"
+class Lead(TimestampMixin, Base):
+    __tablename__ = "leads"
+    __table_args__ = (CheckConstraint(_in("status", LEAD_STATUSES), name="ck_lead_status"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    vehicle_make: Mapped[str] = mapped_column(String(100))
-    vehicle_model: Mapped[str] = mapped_column(String(100))
-    vehicle_year: Mapped[int] = mapped_column(Integer)
-    part_name: Mapped[str] = mapped_column(String(200))
-    requested_reference: Mapped[str] = mapped_column(String(200))
-    quantity: Mapped[int] = mapped_column(Integer)
-    max_budget: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    currency: Mapped[str] = mapped_column(String(3))
-    needed_by: Mapped[date] = mapped_column(Date)
-    status: Mapped[str] = mapped_column(String(40), default="request_created")
-    selected_quote_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    knowledge_chunk_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
-
-
-class SourcingRequestSupplier(Base):
-    __tablename__ = "sourcing_request_suppliers"
-    __table_args__ = (
-        UniqueConstraint("sourcing_request_id", "supplier_id", name="uq_request_supplier"),
-    )
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    sourcing_request_id: Mapped[str] = mapped_column(
-        ForeignKey("sourcing_requests.id", ondelete="CASCADE"), index=True
-    )
-    supplier_id: Mapped[str] = mapped_column(
-        ForeignKey("suppliers.id", ondelete="CASCADE"), index=True
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-
-
-class SupplierQuote(Base):
-    __tablename__ = "supplier_quotes"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    sourcing_request_id: Mapped[str] = mapped_column(
-        ForeignKey("sourcing_requests.id", ondelete="CASCADE"), index=True
-    )
-    supplier_id: Mapped[str] = mapped_column(ForeignKey("suppliers.id"), index=True)
-    exact_reference_confirmed: Mapped[str] = mapped_column(String(10))
-    offered_reference: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    in_stock: Mapped[str] = mapped_column(String(10))
-    manufacturer_or_brand: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    condition: Mapped[str] = mapped_column(String(20))
-    quantity_available: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    unit_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    agency_id: Mapped[str] = mapped_column(ForeignKey("agencies.id"), index=True)
+    full_name: Mapped[str] = mapped_column(String(200))
+    phone_e164: Mapped[str] = mapped_column(String(16))
+    email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    country_code: Mapped[str] = mapped_column(String(2))
+    preferred_language: Mapped[str] = mapped_column(String(2))
+    source: Mapped[str] = mapped_column(String(30))
+    source_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    listing_price_min: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    listing_price_max: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
-    tax_included: Mapped[str] = mapped_column(String(10))
-    warranty_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    pickup_available_today: Mapped[str] = mapped_column(String(10))
-    delivery_eta: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    quote_valid_until: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    supplier_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    consent_given: Mapped[bool] = mapped_column(Boolean, default=False)
+    consent_text_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    consent_captured_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    consent_source: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(40), default="lead_received")
+    knowledge_chunk_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class SuppressionEntry(Base):
+    __tablename__ = "suppression_entries"
+    __table_args__ = (
+        UniqueConstraint("agency_id", "phone_e164", name="uq_suppression_agency_phone"),
+        CheckConstraint(
+            "reason IN ('opt_out_on_call', 'opt_out_request', 'manual')",
+            name="ck_suppression_reason",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    agency_id: Mapped[str] = mapped_column(ForeignKey("agencies.id"), index=True)
+    phone_e164: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(String(30))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class CallAttempt(TimestampMixin, Base):
     __tablename__ = "call_attempts"
     __table_args__ = (
-        CheckConstraint("call_type IN ('quote', 'reservation')", name="ck_call_type"),
+        CheckConstraint("call_type IN ('qualification')", name="ck_call_type"),
         UniqueConstraint(
             "logical_idempotency_key", "attempt_number", name="uq_call_logical_attempt"
         ),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    sourcing_request_id: Mapped[str] = mapped_column(ForeignKey("sourcing_requests.id"))
-    supplier_id: Mapped[str] = mapped_column(ForeignKey("suppliers.id"))
+    lead_id: Mapped[str] = mapped_column(ForeignKey("leads.id"), index=True)
     call_type: Mapped[str] = mapped_column(String(20))
     logical_idempotency_key: Mapped[str] = mapped_column(String(255))
     attempt_number: Mapped[int] = mapped_column(Integer, default=1)
@@ -98,32 +99,58 @@ class CallAttempt(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(40))
 
 
-class Reservation(TimestampMixin, Base):
-    __tablename__ = "reservations"
+class QualificationResult(Base):
+    __tablename__ = "qualification_results"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    lead_id: Mapped[str] = mapped_column(ForeignKey("leads.id"), unique=True)
+    call_attempt_id: Mapped[str | None] = mapped_column(
+        ForeignKey("call_attempts.id"), nullable=True
+    )
+    reached: Mapped[str] = mapped_column(String(10))
+    ai_disclosure_delivered: Mapped[bool] = mapped_column(Boolean, default=False)
+    recording_notice_delivered: Mapped[bool] = mapped_column(Boolean, default=False)
+    opt_out_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    wrong_number: Mapped[bool] = mapped_column(Boolean, default=False)
+    budget_min: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    budget_max: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    budget_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    budget_confirmed: Mapped[str] = mapped_column(String(10))
+    areas: Mapped[list[str]] = mapped_column(JSON, default=list)
+    property_type: Mapped[str] = mapped_column(String(20))
+    bedrooms_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    timeline: Mapped[str] = mapped_column(String(20))
+    financing: Mapped[str] = mapped_column(String(20))
+    purpose: Mapped[str] = mapped_column(String(10))
+    is_decision_maker: Mapped[str] = mapped_column(String(10))
+    viewing_requested: Mapped[str] = mapped_column(String(10))
+    call_language: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    score_band: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    score_reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
+    scoring_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class Viewing(TimestampMixin, Base):
+    __tablename__ = "viewings"
     __table_args__ = (
-        CheckConstraint(
-            "status IN ('pending_approval','calling','confirmed','refused',"
-            "'unavailable','unclear','no_answer','failed')",
-            name="ck_reservation_status",
-        ),
+        CheckConstraint(_in("status", VIEWING_STATUSES), name="ck_viewing_status"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    sourcing_request_id: Mapped[str] = mapped_column(
-        ForeignKey("sourcing_requests.id"), unique=True
-    )
-    supplier_quote_id: Mapped[str] = mapped_column(ForeignKey("supplier_quotes.id"))
-    supplier_id: Mapped[str] = mapped_column(ForeignKey("suppliers.id"))
-    status: Mapped[str] = mapped_column(String(30), default="pending_approval")
-    provider_call_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    reservation_reference: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    lead_id: Mapped[str] = mapped_column(ForeignKey("leads.id"), unique=True)
+    status: Mapped[str] = mapped_column(String(20), default="requested")
+    preferred_slot_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    source_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
 
 class AuditEvent(Base):
+    """Payloads must never contain raw phone numbers, emails, names or transcripts."""
+
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    sourcing_request_id: Mapped[str] = mapped_column(
-        ForeignKey("sourcing_requests.id"), index=True
-    )
+    lead_id: Mapped[str] = mapped_column(ForeignKey("leads.id"), index=True)
     event_type: Mapped[str] = mapped_column(String(60))
     safe_payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
@@ -148,9 +175,7 @@ class KnowledgeChunk(TimestampMixin, Base):
     __tablename__ = "knowledge_chunks"
     __table_args__ = (
         CheckConstraint(
-            "source_type IN ('part_reference_note', 'vehicle_compatibility', "
-            "'substitution_rule', 'procurement_policy', 'call_policy')",
-            name="ck_knowledge_source_type",
+            _in("source_type", KNOWLEDGE_SOURCE_TYPES), name="ck_knowledge_source_type"
         ),
         UniqueConstraint("source_ref", name="uq_knowledge_source_ref"),
     )

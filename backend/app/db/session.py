@@ -10,7 +10,7 @@ from ..config import settings
 
 @lru_cache
 def get_engine() -> Engine:
-    database_url = settings.database_url or "sqlite:///backend/supplyscout.db"
+    database_url = settings.database_url or "sqlite:///backend/leadvoice.db"
     connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
     return create_engine(database_url, pool_pre_ping=True, connect_args=connect_args)
 

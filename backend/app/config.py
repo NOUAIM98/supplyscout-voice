@@ -1,11 +1,17 @@
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+def _split_csv(value: object) -> object:
+    if isinstance(value, str):
+        return frozenset(item.strip() for item in value.split(",") if item.strip())
+    return value
 
 
 class Settings(BaseSettings):
@@ -25,21 +31,25 @@ class Settings(BaseSettings):
     portfolio_demo_only: bool = True
     demo_create_rate_limit: int = Field(default=10, gt=0)
     demo_create_rate_window_seconds: int = Field(default=3600, gt=0)
-    call_provider_mode: Literal["fake", "calle"] = "fake"
-    calle_api_key: str | None = None
-    calle_base_url: str = "https://api.heycall-e.com"
-    calle_live_enabled: bool = False
-    calle_allowed_recipients: str = ""
-    calle_recipient_region: str | None = None
-    calle_recipient_locale: str | None = None
+    # Phase 2 adds "vapi". Only the deterministic fake provider exists in Phase 1.
+    call_provider_mode: Literal["fake"] = "fake"
+    live_calls_enabled: bool = False
+    # Comma-separated in the environment; parsed into exact-match sets (never substring).
+    allowed_call_recipients: Annotated[frozenset[str], NoDecode] = frozenset()
+    allowed_call_countries: Annotated[frozenset[str], NoDecode] = frozenset()
 
-    @property
-    def allowed_calle_recipients(self) -> frozenset[str]:
-        return frozenset(
-            phone.strip()
-            for phone in self.calle_allowed_recipients.split(",")
-            if phone.strip()
-        )
+    @field_validator("allowed_call_recipients", mode="before")
+    @classmethod
+    def _parse_recipients(cls, value: object) -> object:
+        return _split_csv(value)
+
+    @field_validator("allowed_call_countries", mode="before")
+    @classmethod
+    def _parse_countries(cls, value: object) -> object:
+        value = _split_csv(value)
+        if isinstance(value, (set, frozenset)):
+            return frozenset(str(item).upper() for item in value)
+        return value
 
     @property
     def allowed_cors_origins(self) -> tuple[str, ...]:

@@ -1,6 +1,7 @@
 backend/.venv/
 backend/poc/results/
 backend/supplyscout.db
+backend/leadvoice.db
 .env
 backend/.env
 **pycache**/
