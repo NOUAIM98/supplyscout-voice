@@ -1,33 +1,59 @@
-# Vapi assistant setup (Phase 2)
+# Vapi assistant setup (Phase 2 + 2.1)
 
-The backend places the call and parses the result; the conversation itself is run by a
-Vapi assistant configured in the Vapi dashboard. This document is the source of truth for
-that assistant. `backend/app/providers/calls/vapi.py` parses exactly the schema below.
+The backend places the call, verifies the webhook and parses the result; the conversation
+itself runs on a Vapi assistant configured in the Vapi dashboard. This document is the
+source of truth for that configuration.
 
-> **Verify before the pilot.** The request body, the `x-vapi-secret` header, the
-> `end-of-call-report` shape and the `endedReason` values were written from Vapi's
-> public API as understood at build time. Check them against Vapi's current docs and one
-> test call to a number you own before allowlisting anyone else.
+Facts used here were taken from docs.vapi.ai on 2026-11-27 (webhook HMAC credential,
+end-of-call report fields, delivery behaviour, create-call request). Items marked
+**unverified** have not been checked against a real call yet.
 
-## Assistant settings
+## Dashboard checklist
 
-| Setting | Value |
+| Item | Value |
 |---|---|
+| Phone number | its id → `VAPI_PHONE_NUMBER_ID` |
+| Assistant | its id → `VAPI_ASSISTANT_ID` |
+| Private API key | → `VAPI_API_KEY` |
+| Structured output | created from `docs/vapi/structured_output_schema.json`, name `lead_qualification`; attach to the assistant; its id → `VAPI_STRUCTURED_OUTPUT_ID` |
 | Server URL | `https://<your-backend>/api/v1/webhooks/vapi` |
-| Server secret | same value as `VAPI_WEBHOOK_SECRET` (sent as `x-vapi-secret`) |
+| Server credential | HMAC custom credential: algorithm `sha256`, encoding hex, signature header `x-signature`, timestamp header `x-timestamp`; its secret → `VAPI_WEBHOOK_HMAC_SECRET` |
 | Server messages | `end-of-call-report` (others are acknowledged and dropped) |
+| `server.backoffPlan` | `maxRetries` ≥ 3; keep the total retry delay below `VAPI_WEBHOOK_MAX_SKEW_SECONDS` (default 900 s), since retries reuse the original timestamp |
+| First message | leave empty: the backend sends `assistantOverrides.firstMessage` per call |
 | Recording | on only if the lead's consent text covers it |
 | Max duration | 5 minutes |
 | Voicemail detection | on; hang up, do not leave a message |
-| Analysis → structured data | the JSON schema below |
-| Analysis → summary | on; 2 to 3 sentences, no phone numbers or emails |
 
-## Variables the backend sends
+## What the backend sends (`POST /call`)
 
-`assistantOverrides.variableValues`: `lead_first_name`, `preferred_language` (`en`, `fr`,
-`ar`), `listing_ref`, `listing_price_min`, `listing_price_max`, `listing_currency`,
-`knowledge_context` (agency-approved listing and policy text, may be empty).
-`metadata` carries only `lead_id` and `call_type`.
+`assistantId`, `phoneNumberId`, `customer.number`, and `assistantOverrides`:
+
+- `firstMessage`: the versioned disclosure template for the lead's language
+  (`backend/app/providers/calls/disclosure.py`, `DISCLOSURE_VERSION = "v1"`).
+- `variableValues`: `lead_first_name`, `preferred_language` (`en`, `fr`, `ar`),
+  `listing_ref`, `listing_price_min`, `listing_price_max`, `listing_currency`,
+  `knowledge_context` (agency-approved text, may be empty).
+
+No request-level `metadata` is sent: it is not a verified field and nothing depends on it.
+
+## Disclosure (deterministic)
+
+The opening lines are fixed templates, sent as `firstMessage`:
+
+| Lang | Template (v1) | Key phrases checked |
+|---|---|---|
+| en | Hello {first_name}, this is an AI assistant calling about your property enquiry {listing_ref}. This call is recorded. Is now a good time? | "this is an ai assistant", "this call is recorded" |
+| fr | Bonjour {first_name}, ici un assistant IA qui vous appelle au sujet de votre demande pour le bien {listing_ref}. Cet appel est enregistré. Est-ce un bon moment ? | "un assistant ia", "cet appel est enregistré" |
+| ar | (needs native review) مرحبا {first_name}، معك مساعد ذكاء اصطناعي يتصل بخصوص استفسارك عن العقار {listing_ref}. هذه المكالمة مسجلة. هل الوقت مناسب الآن؟ | "مساعد ذكاء اصطناعي", "هذه المكالمة مسجلة" |
+
+After the call, `ai_disclosure_delivered` and `recording_notice_delivered` are computed only
+from the first assistant turn in `artifact.messages` (case-folded, punctuation and
+combining marks removed, whitespace collapsed). The structured output does not contain
+these fields, and any value a model reports is ignored. A reached lead without the
+disclosure is flagged `ai_disclosure_missing`, gets no viewing and needs human review.
+Roles `assistant` and `bot` both count as the assistant (**unverified** which one real
+transcripts use).
 
 ## System prompt
 
@@ -36,10 +62,8 @@ You are an AI assistant calling on behalf of a real-estate agency about an enqui
 person made for listing {{listing_ref}}. Speak {{preferred_language}} (en = English,
 fr = French, ar = Arabic); switch if the person prefers another of these.
 
-Your first sentence, before anything else, must say that you are an AI assistant calling
-for the agency about their enquiry, and that the call is recorded. Example:
-"Hello {{lead_first_name}}, this is an AI assistant calling for the agency about your
-enquiry on {{listing_ref}}. This call is recorded. Is now a good time?"
+Your opening line has already been said (it states you are an AI assistant and that the
+call is recorded). Never contradict it.
 
 If they ask not to be called again, or ask to be removed, say you will make sure they are
 not called again, thank them and end the call. Ask nothing else.
@@ -63,52 +87,37 @@ availability, legal or financing advice. Never ask for card, bank or ID numbers.
 Do not book a time yourself: say an agent will confirm the viewing.
 ```
 
-## Structured-data schema
+## Structured output
 
-Every field is optional; anything the person did not clearly say must be omitted or set to
-`"unknown"`, never guessed. Values outside these lists make the whole result invalid and
-the lead is marked `call_failed` (`call_result_invalid`) rather than scored.
+Schema: [`docs/vapi/structured_output_schema.json`](vapi/structured_output_schema.json),
+generated from `QualificationExtraction` in `backend/app/providers/calls/vapi_schema.py`
+(`python -m backend.app.providers.calls.vapi_schema`); a test fails if the file drifts.
 
-```json
-{
-  "type": "object",
-  "properties": {
-    "reached": {"type": "string", "enum": ["yes", "no", "unknown"]},
-    "ai_disclosure_delivered": {"type": "boolean"},
-    "recording_notice_delivered": {"type": "boolean"},
-    "opt_out_requested": {"type": "boolean"},
-    "wrong_number": {"type": "boolean"},
-    "budget_min": {"type": "number"},
-    "budget_max": {"type": "number"},
-    "budget_currency": {"type": "string", "description": "ISO 4217, e.g. USD, EUR, MAD"},
-    "budget_confirmed": {"type": "string", "enum": ["yes", "no", "unknown"]},
-    "areas": {"type": "array", "items": {"type": "string"}},
-    "property_type": {"type": "string",
-      "enum": ["apartment", "villa", "house", "land", "commercial", "other", "unknown"]},
-    "bedrooms_min": {"type": "integer", "minimum": 0, "maximum": 50},
-    "timeline": {"type": "string",
-      "enum": ["0_3_months", "3_6_months", "6_12_months", "12_plus_months", "unknown"]},
-    "financing": {"type": "string",
-      "enum": ["cash", "pre_approved", "needs_mortgage", "unknown"]},
-    "purpose": {"type": "string", "enum": ["live", "invest", "unknown"]},
-    "is_decision_maker": {"type": "string", "enum": ["yes", "no", "unknown"]},
-    "viewing_requested": {"type": "string", "enum": ["yes", "no", "unknown"]},
-    "preferred_slot_text": {"type": "string"},
-    "call_language": {"type": "string", "enum": ["en", "fr", "ar"]}
-  }
-}
-```
+The backend reads only `message.artifact.structuredOutputs[VAPI_STRUCTURED_OUTPUT_ID].result`
+(the legacy `analysis` block is ignored):
 
-`ai_disclosure_delivered` must be true only if the first sentence said it was an AI. When a
-reached lead's result says it was not delivered, the lead is flagged
-`ai_disclosure_missing`, gets no viewing and needs human review.
+- id missing, or `result: null` on a connected call → no result, lead `needs_review`, audit
+  `structured_output_missing`;
+- any value outside the schema (unknown enum, wrong type) → lead `call_failed`, audit
+  `call_result_invalid`; nothing is guessed;
+- fields the person did not clearly answer should be omitted or `"unknown"`.
 
-## How `endedReason` is mapped
+## `endedReason` mapping
 
 | `endedReason` | Outcome |
 |---|---|
 | `customer-did-not-answer`, `customer-busy`, `voicemail`, `twilio-reported-customer-misdialed`, `vonage-rejected` | `no_answer` → lead `unreached` |
-| `customer-ended-call`, `assistant-ended-call`, `assistant-said-end-call-phrase`, `assistant-ended-call-after-message-spoken`, `assistant-ended-call-with-hangup-task`, `assistant-forwarded-call`, `silence-timed-out`, `exceeded-max-duration` | `completed`; structured data required |
+| `customer-ended-call`, `assistant-ended-call`, `assistant-said-end-call-phrase`, `assistant-ended-call-after-message-spoken`, `assistant-ended-call-with-hangup-task`, `assistant-forwarded-call`, `silence-timed-out`, `exceeded-max-duration` | connected; structured output required |
 | anything else, or missing | `failed` → lead `call_failed` |
 
-A new Vapi reason therefore fails closed until it is added to the lists in `vapi.py`.
+A new Vapi reason fails closed until it is added to the lists in `vapi.py`. The exact
+reason strings are **unverified** against real calls.
+
+## Delivery and reconciliation
+
+Vapi sends no event id, may deliver duplicates, does not order the report against
+`status-update`, and by default delivers once. The backend dedups on
+`f"{call.id}:end-of-call-report"`. If a report never arrives,
+`POST /api/v1/leads/{id}/sync-call` (after 15 minutes) reads `GET /call/{id}` and processes
+an ended call through the same code path. Whether `GET /call/{id}` returns
+`artifact.structuredOutputs` in the same shape is **unverified**.

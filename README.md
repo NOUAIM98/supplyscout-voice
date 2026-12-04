@@ -28,7 +28,8 @@ describe the SupplyScout era.
 6. `request_viewing` when the lead asked for one, then `complete`.
 
 Statuses: `lead_received → call_queued → call_in_progress → qualified | unreached | call_failed
-→ viewing_requested → completed`, plus terminal `blocked` and `opted_out`.
+→ viewing_requested → completed`, plus terminal `blocked`, `opted_out` and `needs_review`
+(Vapi call connected but no structured output: a human reviews the call artifact).
 
 The graph is re-entered per HTTP call; state is rebuilt from the database and routed from
 `START`. Calling `start-qualification` again is a no-op: no second attempt, no second result.
@@ -100,46 +101,72 @@ agent confirms them. No retries, quiet hours, duplicate-lead handling or auth ye
 
 `GET /health`, `GET /api/v1/runtime`, `POST /api/v1/leads`, `POST /api/v1/demo/leads`,
 `GET /api/v1/leads/{id}`, `POST /api/v1/leads/{id}/start-qualification`,
-`GET /api/v1/leads/{id}/{workflow|activity|call-attempts|qualification|viewing}`,
-`POST /api/v1/webhooks/vapi` (Vapi only; authenticated by `x-vapi-secret`).
+`GET /api/v1/leads/{id}/{workflow|activity|call-attempts|qualification|viewing|call-artifact}`,
+`POST /api/v1/leads/{id}/sync-call`, `POST /api/v1/webhooks/vapi` (Vapi only; HMAC-signed).
 
 Every lead route accepts an optional `agency_id` query parameter; a mismatch returns 404.
 
-## Vapi (Phase 2)
+## Vapi (Phase 2 + 2.1)
 
 `CALL_PROVIDER_MODE=vapi` selects `backend/app/providers/calls/vapi.py`. The app refuses to
-start in that mode unless `VAPI_API_KEY`, `VAPI_ASSISTANT_ID`, `VAPI_PHONE_NUMBER_ID` and
-`VAPI_WEBHOOK_SECRET` are set and `VAPI_BASE_URL` is https. Even then a call is placed only
-when every guard passes: `PORTFOLIO_DEMO_ONLY=false`, `LIVE_CALLS_ENABLED=true`, the lead's
-country in `ALLOWED_CALL_COUNTRIES`, and (outside `APP_ENV=production`) the number in
-`ALLOWED_CALL_RECIPIENTS`. Demo leads always use the fake provider.
+start in that mode unless `VAPI_API_KEY`, `VAPI_ASSISTANT_ID`, `VAPI_PHONE_NUMBER_ID`,
+`VAPI_STRUCTURED_OUTPUT_ID` and `VAPI_WEBHOOK_HMAC_SECRET` are set and `VAPI_BASE_URL` is
+https. Even then a call is placed only when every guard passes: `PORTFOLIO_DEMO_ONLY=false`,
+`LIVE_CALLS_ENABLED=true`, the lead's country in `ALLOWED_CALL_COUNTRIES`, and (outside
+`APP_ENV=production`) the number in `ALLOWED_CALL_RECIPIENTS`. Demo leads always use the
+fake provider.
 
-Flow: `POST https://api.vapi.ai/call` returns a call id → attempt `in_progress`, lead
-`call_in_progress` → Vapi posts `end-of-call-report` to `/api/v1/webhooks/vapi` →
-receipt deduplicated → lead locked → result parsed and the graph resumed.
+Flow: `start-qualification` locks the lead row and calls `POST https://api.vapi.ai/call`
+(with the versioned disclosure as `firstMessage`) → attempt `in_progress` with Vapi's call
+id, lead `call_in_progress` → Vapi posts `end-of-call-report` → HMAC checked → receipt
+deduplicated → lead locked → result read from `artifact.structuredOutputs` → graph resumed
+→ call artifact stored in the same transaction.
+
+**Webhook signature.** `x-signature` must be hex HMAC-SHA256 of
+`f"{x-timestamp}.{raw body}"` with `VAPI_WEBHOOK_HMAC_SECRET`, checked on the raw bytes
+before JSON parsing, in constant time. `x-timestamp` may be Unix seconds or milliseconds
+(values ≥ 10^11 are read as milliseconds) and must be within
+`VAPI_WEBHOOK_MAX_SKEW_SECONDS` (default 900) of now; keep that above the total retry delay
+of `server.backoffPlan`, because retries reuse the original timestamp.
 
 | Webhook case | Response | Effect |
 |---|---|---|
-| no secret configured | 503 | nothing stored |
-| wrong / missing `x-vapi-secret` | 401 | nothing stored |
+| no HMAC secret configured | 503 | nothing stored |
+| bad / missing signature or timestamp, stale or future timestamp | 401 | nothing stored |
 | other Vapi event types | 200 `ignored` | nothing stored |
-| replay or concurrent duplicate | 200 `duplicate` | nothing changes |
-| unknown call id | 200 `unmatched` | receipt kept |
+| replay or concurrent duplicate (same call id) | 200 `duplicate` | nothing changes |
+| unknown call id, one recent `dispatch_unknown` attempt for that number | 200 `processed` | attached, then as below |
+| unknown call id otherwise | 200 `unmatched` | receipt kept |
 | lead no longer `call_in_progress` | 200 `ignored` | receipt kept |
 | no answer / busy / voicemail | 200 `processed` | `unreached` |
 | unknown or error `endedReason` | 200 `processed` | `call_failed` |
-| connected but unusable data | 200 `processed` | `call_failed` (`call_result_invalid`) |
+| connected, structured output missing or `result: null` | 200 `processed` | `needs_review`, no result |
+| connected, structured output fails validation | 200 `processed` | `call_failed` (`call_result_invalid`) |
 | valid data | 200 `processed` | stored, scored, viewing, completed |
 
-The raw body (transcript, phone) is never logged, stored or audited; only its SHA-256 is
-kept. If call creation times out, the attempt is marked failed and a later webhook for it
-is ignored: no automatic retry (Phase 3). The assistant prompt and the structured-data
-schema the parser expects are in `docs/VAPI_ASSISTANT.md`. Tests use recorded fictional
-payloads in `backend/tests/fixtures/vapi/` through `httpx.MockTransport`: no network.
+**Disclosure** (`ai_disclosure_delivered`, `recording_notice_delivered`) is computed only
+from the first assistant turn in `artifact.messages` against the versioned templates in
+`backend/app/providers/calls/disclosure.py`; model output cannot set it.
 
-**Before the first live call:** check the request and webhook shapes against Vapi's current
-docs (they are assumptions here), create the assistant from `docs/VAPI_ASSISTANT.md`, set
-its server URL and secret, and allowlist one test number you own.
+**Call artifacts.** Ended reason, timing, cost, transcript and the private (non-presigned)
+recording URL go to `call_artifacts`, readable at `GET /api/v1/leads/{id}/call-artifact`.
+They never appear in logs, audit payloads or `activity`; the receipt keeps only a SHA-256.
+
+**Create-call timeouts.** If the request may have reached Vapi (read timeout, dropped
+connection), the attempt becomes `dispatch_unknown` and the lead stays `call_in_progress`;
+nothing is retried. A later report with an unknown call id is attached to it when it is the
+only such attempt for that number and phone number id, under 30 minutes old. Errors before
+sending, 4xx/5xx and a missing id stay `call_failed`.
+
+**Reconciliation.** Vapi sends the report once unless `server.backoffPlan` says otherwise.
+`POST /api/v1/leads/{id}/sync-call` (attempt older than 15 minutes, with a call id) fetches
+`GET /call/{id}` and, if ended, processes it exactly like the webhook with the same dedup
+key. `dispatch_unknown` without a call id returns 409 `dispatch_unknown_without_call_id`:
+resolving those is the Phase 3 sweep.
+
+Assistant prompt and setup: `docs/VAPI_ASSISTANT.md`. Structured-output schema:
+`docs/vapi/structured_output_schema.json` (generated; a test keeps it in sync). Tests use
+fictional payloads in `backend/tests/fixtures/vapi/` through `httpx.MockTransport`.
 
 ## Local setup
 
@@ -161,7 +188,8 @@ curl localhost:8000/api/v1/leads/<id>/qualification
 ```
 
 Migrations: `0001_leadvoice_baseline` → `0002_knowledge_chunks` (pgvector on PostgreSQL,
-JSON fallback on SQLite; downgrade never drops the `vector` extension).
+JSON fallback on SQLite; downgrade never drops the `vector` extension) →
+`0003_phase2_call_artifacts` (`needs_review` status, `call_artifacts`).
 
 ## Verification
 
@@ -169,6 +197,7 @@ JSON fallback on SQLite; downgrade never drops the `vector` extension).
 python -m pytest -q backend/tests
 ```
 
-SQLite in-memory, no network. Set `TEST_DATABASE_URL` to a **disposable local** Postgres to
-also run the Postgres migration round-trip. `docs/PHASE_1_INVARIANTS.md` maps every
+SQLite in-memory, no network. Set `TEST_DATABASE_URL` in `backend/.env` to a **disposable
+local** Postgres (host localhost, database name containing `test`) to also run the Postgres
+migration round-trip and the two Postgres concurrency tests; without it they are skipped. `docs/PHASE_1_INVARIANTS.md` maps every
 SupplyScout safety test to its LeadVoice replacement.
