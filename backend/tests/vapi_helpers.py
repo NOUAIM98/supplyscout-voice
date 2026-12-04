@@ -33,6 +33,7 @@ def enable_vapi(monkeypatch) -> None:
     monkeypatch.setattr(settings, "vapi_api_key", SecretStr(API_KEY))
     monkeypatch.setattr(settings, "vapi_assistant_id", "assistant-test")
     monkeypatch.setattr(settings, "vapi_phone_number_id", "pn_test")
+    monkeypatch.setattr(settings, "vapi_structured_output_id", "so_test")
     monkeypatch.setattr(settings, "vapi_webhook_hmac_secret", SecretStr(WEBHOOK_SECRET))
 
 

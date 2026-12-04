@@ -2,6 +2,9 @@
   "message": {
     "type": "end-of-call-report",
     "endedReason": "customer-did-not-answer",
+    "startedAt": "2026-11-27T10:00:00.000Z",
+    "endedAt": "2026-11-27T10:03:12.000Z",
+    "cost": 0.01,
     "call": {
       "id": "CALL_ID",
       "phoneNumberId": "pn_test",
@@ -9,7 +12,12 @@
         "number": "+12025550101"
       }
     },
-    "analysis": {},
-    "transcript": ""
+    "artifact": {
+      "transcript": "",
+      "messages": [],
+      "recordingUrl": "https://storage.vapi.example/rec_fixture_001.wav",
+      "presignedRecordingUrl": "https://storage.vapi.example/rec_fixture_001.wav?X-Amz-Signature=fixture",
+      "structuredOutputs": {}
+    }
   }
 }

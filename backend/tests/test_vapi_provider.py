@@ -50,6 +50,7 @@ def _vapi_settings(**overrides) -> Settings:
     values = dict(
         call_provider_mode="vapi", vapi_api_key=SecretStr(API_KEY),
         vapi_assistant_id="assistant-test", vapi_phone_number_id="pn_test",
+        vapi_structured_output_id="so_test",
         vapi_webhook_hmac_secret=SecretStr("secret"),
     )
     values.update(overrides)
@@ -62,6 +63,7 @@ def test_factory_builds_vapi_provider_when_fully_configured():
 
 @pytest.mark.parametrize("missing", [
     "vapi_api_key", "vapi_assistant_id", "vapi_phone_number_id", "vapi_webhook_hmac_secret",
+    "vapi_structured_output_id",
 ])
 def test_factory_refuses_vapi_without_required_setting(missing):
     with pytest.raises(RuntimeError) as error:
@@ -93,7 +95,11 @@ def test_call_request_shape_and_pending_result(db_session, monkeypatch, no_netwo
     assert body["assistantId"] == "assistant-test"
     assert body["phoneNumberId"] == "pn_test"
     assert body["customer"] == {"number": HOT}
-    assert body["metadata"] == {"lead_id": lead.id, "call_type": "qualification"}
+    # Request-level metadata is not a verified Vapi field: nothing depends on it.
+    assert "metadata" not in body
+    assert body["assistantOverrides"]["firstMessage"] == (
+        "Hello Fictional, this is an AI assistant calling about your property enquiry "
+        "DEMO-LISTING-001. This call is recorded. Is now a good time?")
     variables = body["assistantOverrides"]["variableValues"]
     assert variables["lead_first_name"] == "Fictional"
     assert Decimal(variables["listing_price_min"]) == Decimal("420000")
@@ -177,22 +183,58 @@ def test_fake_provider_still_default(db_session):
     assert observed[-1] == "completed"
 
 
-# --- end-of-call parsing ----------------------------------------------------
+# --- end-of-call parsing (artifact.structuredOutputs) -------------------------
+
+def parse(payload):
+    return parse_end_of_call_report(payload, structured_output_id="so_test")
+
+
+def _result(payload) -> dict:
+    return payload["message"]["artifact"]["structuredOutputs"]["so_test"]["result"]
+
 
 def test_parse_hot_report_maps_every_field():
-    parsed = parse_end_of_call_report(report_dict("end_of_call_hot", "c-1"))
+    parsed = parse(report_dict("end_of_call_hot", "call_fixture_001"))
     outcome = parsed.outcome
-    assert parsed.provider_call_id == "c-1" and outcome_is_valid(outcome)
+    assert parsed.provider_call_id == "call_fixture_001" and outcome_is_valid(outcome)
+    assert parsed.customer_number == HOT and parsed.phone_number_id == "pn_test"
     assert outcome.call_status == "completed" and outcome.reached == "yes"
-    assert outcome.ai_disclosure_delivered and outcome.recording_notice_delivered
     assert (outcome.budget_min, outcome.budget_max) == (Decimal("430000"), Decimal("470000"))
     assert outcome.areas == ["Fictional Heights"] and outcome.bedrooms_min == 2
     assert (outcome.timeline, outcome.financing, outcome.viewing_requested) == (
         "0_3_months", "cash", "yes")
     assert outcome.preferred_slot_text == "Saturday morning"
     assert outcome.summary.startswith("Fictional buyer")
-    # The transcript is never copied into the outcome.
+    # Disclosure is never read from model output (the fixture's result says false).
+    assert outcome.ai_disclosure_delivered is False and parsed.messages
     assert "TRANSCRIPT-MARKER" not in repr(outcome)
+
+
+def test_structured_output_present_is_used_and_legacy_analysis_ignored():
+    payload = report_dict("end_of_call_hot")
+    payload["message"]["analysis"] = {"structuredData": {"timeline": "12_plus_months"}}
+    assert parse(payload).outcome.timeline == "0_3_months"
+
+
+def test_structured_output_null_result_is_missing():
+    payload = report_dict("end_of_call_hot")
+    payload["message"]["artifact"]["structuredOutputs"]["so_test"]["result"] = None
+    parsed = parse(payload)
+    assert parsed.outcome is None and parsed.problem == "structured_output_missing"
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda m: m["artifact"]["structuredOutputs"].pop("so_test"),
+    lambda m: m["artifact"].pop("structuredOutputs"),
+    lambda m: m.pop("artifact"),
+    lambda m: m["artifact"]["structuredOutputs"].update(
+        so_other=m["artifact"]["structuredOutputs"].pop("so_test")),
+])
+def test_structured_output_missing_id_is_missing(mutate):
+    payload = report_dict("end_of_call_hot")
+    mutate(payload["message"])
+    parsed = parse(payload)
+    assert parsed.outcome is None and parsed.problem == "structured_output_missing"
 
 
 @pytest.mark.parametrize("reason,status", [
@@ -204,37 +246,33 @@ def test_parse_hot_report_maps_every_field():
 def test_parse_ended_reason(reason, status):
     payload = report_dict("end_of_call_hot")
     payload["message"]["endedReason"] = reason
-    assert parse_end_of_call_report(payload).outcome.call_status == status
+    assert parse(payload).outcome.call_status == status
 
 
 def test_parse_missing_fields_stay_unknown():
-    payload = report_dict("end_of_call_opt_out")
-    outcome = parse_end_of_call_report(payload).outcome
+    outcome = parse(report_dict("end_of_call_opt_out")).outcome
     assert outcome.opt_out_requested is True
     assert (outcome.timeline, outcome.financing, outcome.budget_min) == ("unknown", "unknown", None)
 
 
-@pytest.mark.parametrize("mutate", [
-    lambda d: d["message"]["analysis"].pop("structuredData"),
-    lambda d: d["message"].pop("analysis"),
-    lambda d: d["message"]["analysis"]["structuredData"].update(budget_min="lots"),
-    lambda d: d["message"]["analysis"]["structuredData"].update(budget_max=-5),
-    lambda d: d["message"]["analysis"]["structuredData"].update(budget_min=True),
-    lambda d: d["message"]["analysis"]["structuredData"].update(bedrooms_min=2.5),
-    lambda d: d["message"]["analysis"]["structuredData"].update(areas="Downtown"),
-    lambda d: d["message"]["analysis"]["structuredData"].update(opt_out_requested="no"),
-    lambda d: d["message"]["analysis"]["structuredData"].update(reached=1),
+@pytest.mark.parametrize("change", [
+    {"timeline": "soon"}, {"financing": "loan"}, {"reached": "maybe"},
+    {"property_type": "castle"}, {"call_language": "de"},
+    {"budget_min": "lots"}, {"budget_max": -5}, {"budget_min": True},
+    {"bedrooms_min": 2.5}, {"bedrooms_min": 51}, {"areas": "Downtown"},
+    {"opt_out_requested": "no"}, {"reached": 1}, {"budget_currency": "dollars"},
 ])
-def test_parse_unusable_data_gives_no_outcome(mutate):
+def test_structured_output_unknown_enum_or_bad_type_is_invalid(change):
     payload = report_dict("end_of_call_hot")
-    mutate(payload)
-    assert parse_end_of_call_report(payload).outcome is None
+    _result(payload).update(change)
+    parsed = parse(payload)
+    assert parsed.outcome is None and parsed.problem == "result_invalid"
 
 
-def test_parse_out_of_vocabulary_enum_is_rejected_by_validator():
+def test_structured_output_result_not_an_object_is_invalid():
     payload = report_dict("end_of_call_hot")
-    payload["message"]["analysis"]["structuredData"]["timeline"] = "soon"
-    assert not outcome_is_valid(parse_end_of_call_report(payload).outcome)
+    payload["message"]["artifact"]["structuredOutputs"]["so_test"]["result"] = "yes"
+    assert parse(payload).problem == "result_invalid"
 
 
 @pytest.mark.parametrize("payload", [
@@ -244,4 +282,13 @@ def test_parse_out_of_vocabulary_enum_is_rejected_by_validator():
 ])
 def test_parse_without_call_id_raises(payload):
     with pytest.raises(InvalidCallReport):
-        parse_end_of_call_report(payload)
+        parse(payload)
+
+
+def test_structured_output_schema_file_matches_model():
+    from backend.app.providers.calls.vapi_schema import SCHEMA_PATH, schema_json
+    assert SCHEMA_PATH.read_text(encoding="utf-8") == schema_json(), (
+        "Regenerate: python -m backend.app.providers.calls.vapi_schema")
+    schema = json.loads(schema_json())
+    assert "ai_disclosure_delivered" not in schema["properties"]
+    assert "recording_notice_delivered" not in schema["properties"]

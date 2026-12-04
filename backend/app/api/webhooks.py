@@ -32,14 +32,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..agent.graph import LeadAgent
-from ..agent.nodes import AgentDependencies
+from ..agent.nodes import STRUCTURED_OUTPUT_MISSING, AgentDependencies
 from ..config import settings
 from ..db.base import utc_now
 from ..db.models import CallAttempt, Lead, WebhookReceipt
 from ..db.repositories import CallAttemptRepository
 from ..db.session import get_db
+from ..providers.calls import disclosure
 from ..providers.calls.base import QualificationOutcome
 from ..providers.calls.guard import is_demo_lead
+from ..providers.calls.vapi import STRUCTURED_OUTPUT_MISSING as STRUCTURED_OUTPUT_MISSING_PROBLEM
 from ..providers.calls.vapi import InvalidCallReport, parse_end_of_call_report
 
 
@@ -120,7 +122,8 @@ def _process(session: Session, raw: bytes) -> dict[str, str]:
     if message.get("type") != END_OF_CALL:
         return {"status": "ignored"}
     try:
-        report = parse_end_of_call_report(payload)
+        report = parse_end_of_call_report(
+            payload, structured_output_id=settings.vapi_structured_output_id or "")
     except InvalidCallReport:
         raise HTTPException(status_code=400, detail="End-of-call report has no call id") from None
 
@@ -174,6 +177,14 @@ def _apply(session: Session, report) -> str:
     ):
         return "ignored"
     agent = LeadAgent(AgentDependencies(session=session, provider=_NoDispatch()))
-    agent.run(LeadAgent.resume_state(lead.id, report.outcome))
+    call_result = (
+        STRUCTURED_OUTPUT_MISSING if report.problem == STRUCTURED_OUTPUT_MISSING_PROBLEM
+        else report.outcome
+    )
+    if isinstance(call_result, QualificationOutcome) and call_result.call_status == "completed":
+        # Only the transcript decides; the structured output cannot report these.
+        call_result.ai_disclosure_delivered, call_result.recording_notice_delivered = (
+            disclosure.detect(report.messages, lead.preferred_language))
+    agent.run(LeadAgent.resume_state(lead.id, call_result))
     logger.info("Vapi call result applied lead_id=%s lead_status=%s", lead.id, lead.status)
     return "processed"

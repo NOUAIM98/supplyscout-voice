@@ -12,6 +12,7 @@ LeadWorkflowStatus = Literal[
     "completed",
     "blocked",
     "opted_out",
+    "needs_review",
 ]
 
 

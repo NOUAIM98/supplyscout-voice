@@ -13,6 +13,8 @@ def create_call_provider(settings: Settings) -> CallProvider:
                 ("VAPI_API_KEY", settings.vapi_api_key),
                 ("VAPI_ASSISTANT_ID", settings.vapi_assistant_id),
                 ("VAPI_PHONE_NUMBER_ID", settings.vapi_phone_number_id),
+                # Without it no qualification could ever be read from a report.
+                ("VAPI_STRUCTURED_OUTPUT_ID", settings.vapi_structured_output_id),
                 # Without it no call result could ever be accepted back.
                 ("VAPI_WEBHOOK_HMAC_SECRET", settings.vapi_webhook_hmac_secret),
             ) if not _present(value)

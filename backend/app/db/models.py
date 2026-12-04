@@ -12,6 +12,7 @@ from .base import Base, utc_now
 LEAD_STATUSES = (
     "lead_received", "call_queued", "call_in_progress", "qualified", "unreached",
     "call_failed", "viewing_requested", "completed", "blocked", "opted_out",
+    "needs_review",
 )
 VIEWING_STATUSES = ("requested", "confirmed", "cancelled", "no_show")
 KNOWLEDGE_SOURCE_TYPES = (

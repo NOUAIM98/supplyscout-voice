@@ -15,7 +15,7 @@ ScoreBand = Literal["hot", "warm", "cold", "do_not_contact", "invalid", "unreach
 ViewingStatus = Literal["requested", "confirmed", "cancelled", "no_show"]
 LeadStatus = Literal[
     "lead_received", "call_queued", "call_in_progress", "qualified", "unreached",
-    "call_failed", "viewing_requested", "completed", "blocked", "opted_out",
+    "call_failed", "viewing_requested", "completed", "blocked", "opted_out", "needs_review",
 ]
 SuppressionReason = Literal["opt_out_on_call", "opt_out_request", "manual"]
 

@@ -2,6 +2,9 @@
   "message": {
     "type": "end-of-call-report",
     "endedReason": "customer-ended-call",
+    "startedAt": "2026-11-27T10:00:00.000Z",
+    "endedAt": "2026-11-27T10:03:12.000Z",
+    "cost": 0.21,
     "call": {
       "id": "CALL_ID",
       "phoneNumberId": "pn_test",
@@ -9,15 +12,30 @@
         "number": "+12025550101"
       }
     },
-    "analysis": {
-      "summary": "Fictional lead asked not to be called again.",
-      "structuredData": {
-        "reached": "yes",
-        "ai_disclosure_delivered": true,
-        "recording_notice_delivered": true,
-        "opt_out_requested": true
+    "artifact": {
+      "transcript": "AI: Hello Fictional, this is an AI assistant calling about your property enquiry DEMO-LISTING-001. This call is recorded. Is now a good time? User: TRANSCRIPT-MARKER please stop calling me.",
+      "messages": [
+        {
+          "role": "assistant",
+          "message": "Hello Fictional, this is an AI assistant calling about your property enquiry DEMO-LISTING-001. This call is recorded. Is now a good time?"
+        },
+        {
+          "role": "user",
+          "message": "TRANSCRIPT-MARKER please stop calling me."
+        }
+      ],
+      "recordingUrl": "https://storage.vapi.example/rec_fixture_001.wav",
+      "presignedRecordingUrl": "https://storage.vapi.example/rec_fixture_001.wav?X-Amz-Signature=fixture",
+      "structuredOutputs": {
+        "so_test": {
+          "name": "lead_qualification",
+          "result": {
+            "reached": "yes",
+            "opt_out_requested": true,
+            "summary": "Fictional lead asked not to be called again."
+          }
+        }
       }
-    },
-    "transcript": "User: TRANSCRIPT-MARKER please stop calling me."
+    }
   }
 }

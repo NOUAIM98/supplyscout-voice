@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     vapi_api_key: SecretStr | None = None
     vapi_assistant_id: str | None = None
     vapi_phone_number_id: str | None = None
+    # Id of the structured output built from docs/vapi/structured_output_schema.json;
+    # results are read from artifact.structuredOutputs[<this id>].result only.
+    vapi_structured_output_id: str | None = None
     # HMAC custom credential: x-signature = hex(HMAC-SHA256(secret, f"{x-timestamp}.{raw body}")).
     vapi_webhook_hmac_secret: SecretStr | None = None
     # Must exceed Vapi's total retry delay: retries reuse the original timestamp.

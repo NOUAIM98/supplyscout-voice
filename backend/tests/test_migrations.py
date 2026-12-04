@@ -54,6 +54,7 @@ def test_postgres_migration_offline(monkeypatch):
     assert "property_listing" in sql and "part_reference_note" not in sql
     assert "CREATE TABLE qualification_results" in sql
     assert "uq_suppression_agency_phone" in sql
+    assert "'needs_review'" in sql  # 0003 widens ck_lead_status
 
 
 def test_alembic_accepts_percent_encoded_database_password(monkeypatch):

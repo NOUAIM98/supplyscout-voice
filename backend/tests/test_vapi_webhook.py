@@ -300,7 +300,7 @@ def test_failed_call_report_marks_call_failed(client, session_factory):
 @pytest.mark.parametrize("old,new", [
     (b'"timeline": "0_3_months"', b'"timeline": "soon"'),
     (b'"budget_min": 430000', b'"budget_min": "lots"'),
-    (b'"structuredData"', b'"unstructured"'),
+    (b'"reached": "yes"', b'"reached": "maybe"'),
 ])
 def test_unusable_report_fails_without_guessing(client, session_factory, old, new):
     lead_id = pending_lead(session_factory)
@@ -314,13 +314,37 @@ def test_unusable_report_fails_without_guessing(client, session_factory, old, ne
 
 def test_missing_ai_disclosure_flags_and_creates_no_viewing(client, session_factory):
     lead_id = pending_lead(session_factory)
+    # The assistant skipped the disclosure line; the model output cannot override this.
     body = report("end_of_call_hot").replace(
-        b'"ai_disclosure_delivered": true', b'"ai_disclosure_delivered": false')
+        b"this is an AI assistant calling about", b"I am calling about")
     post_webhook(client, body)
     state = client.get(f"/api/v1/leads/{lead_id}/workflow").json()
     assert state["workflow_status"] == "qualified"
     assert state["compliance_flags"] == ["ai_disclosure_missing"]
     assert client.get(f"/api/v1/leads/{lead_id}/viewing").status_code == 404
+
+
+def test_structured_output_missing_parks_lead_in_needs_review(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    body = report("end_of_call_hot")
+    payload = json.loads(body)
+    payload["message"]["artifact"]["structuredOutputs"]["so_test"]["result"] = None
+    assert post_webhook(client, json.dumps(payload).encode()).json() == {"status": "processed"}
+    assert lead_status(session_factory, lead_id) == "needs_review"
+    assert count(session_factory, QualificationResult) == 0
+    with session_factory() as session:
+        assert session.scalar(select(CallAttempt)).status == "completed"
+    events = [e["event_type"] for e in client.get(f"/api/v1/leads/{lead_id}/activity").json()]
+    assert events[-1] == "structured_output_missing"
+    assert client.get(f"/api/v1/leads/{lead_id}").json()["status"] == "needs_review"
+
+
+def test_structured_output_missing_id_parks_lead_in_needs_review(client, session_factory, monkeypatch):
+    lead_id = pending_lead(session_factory)
+    monkeypatch.setattr(settings, "vapi_structured_output_id", "so_other")
+    post_webhook(client, report("end_of_call_hot"))
+    assert lead_status(session_factory, lead_id) == "needs_review"
+    assert count(session_factory, QualificationResult) == 0
 
 
 def test_webhook_never_dispatches_a_call(client, session_factory, monkeypatch):

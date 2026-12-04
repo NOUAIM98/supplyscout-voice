@@ -1,0 +1,213 @@
+{
+  "description": "Every field optional; anything not clearly said is omitted or \"unknown\".",
+  "properties": {
+    "areas": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 10,
+      "title": "Areas",
+      "type": "array"
+    },
+    "bedrooms_min": {
+      "anyOf": [
+        {
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Bedrooms Min"
+    },
+    "budget_confirmed": {
+      "default": "unknown",
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
+      ],
+      "title": "Budget Confirmed",
+      "type": "string"
+    },
+    "budget_currency": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Z]{3}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "ISO 4217",
+      "title": "Budget Currency"
+    },
+    "budget_max": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Budget Max"
+    },
+    "budget_min": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Budget Min"
+    },
+    "call_language": {
+      "anyOf": [
+        {
+          "enum": [
+            "en",
+            "fr",
+            "ar"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Call Language"
+    },
+    "financing": {
+      "default": "unknown",
+      "enum": [
+        "cash",
+        "pre_approved",
+        "needs_mortgage",
+        "unknown"
+      ],
+      "title": "Financing",
+      "type": "string"
+    },
+    "is_decision_maker": {
+      "default": "unknown",
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
+      ],
+      "title": "Is Decision Maker",
+      "type": "string"
+    },
+    "opt_out_requested": {
+      "default": false,
+      "description": "Asked not to be called again.",
+      "title": "Opt Out Requested",
+      "type": "boolean"
+    },
+    "preferred_slot_text": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Preferred Slot Text"
+    },
+    "property_type": {
+      "default": "unknown",
+      "enum": [
+        "apartment",
+        "villa",
+        "house",
+        "land",
+        "commercial",
+        "other",
+        "unknown"
+      ],
+      "title": "Property Type",
+      "type": "string"
+    },
+    "purpose": {
+      "default": "unknown",
+      "enum": [
+        "live",
+        "invest",
+        "unknown"
+      ],
+      "title": "Purpose",
+      "type": "string"
+    },
+    "reached": {
+      "default": "unknown",
+      "description": "Did the intended person take the call?",
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
+      ],
+      "title": "Reached",
+      "type": "string"
+    },
+    "summary": {
+      "anyOf": [
+        {
+          "maxLength": 1000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "2-3 sentences for the agent. No phone numbers or email addresses.",
+      "title": "Summary"
+    },
+    "timeline": {
+      "default": "unknown",
+      "enum": [
+        "0_3_months",
+        "3_6_months",
+        "6_12_months",
+        "12_plus_months",
+        "unknown"
+      ],
+      "title": "Timeline",
+      "type": "string"
+    },
+    "viewing_requested": {
+      "default": "unknown",
+      "enum": [
+        "yes",
+        "no",
+        "unknown"
+      ],
+      "title": "Viewing Requested",
+      "type": "string"
+    },
+    "wrong_number": {
+      "default": false,
+      "description": "The person says this is the wrong number.",
+      "title": "Wrong Number",
+      "type": "boolean"
+    }
+  },
+  "title": "lead_qualification",
+  "type": "object"
+}

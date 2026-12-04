@@ -16,6 +16,10 @@ from ..providers.calls.guard import LiveCallBlocked, assert_call_allowed
 from .state import LeadAgentState
 
 
+# call_result marker for a connected call whose structured output is missing or null.
+STRUCTURED_OUTPUT_MISSING = "structured_output_missing"
+
+
 logger = logging.getLogger(__name__)
 
 RESULT_FIELDS = (
@@ -104,6 +108,13 @@ class LeadNodes:
             # Late or duplicate result: the lead has already moved on. Change nothing.
             return {"workflow_status": lead.status, "outcome": None, "call_result": None}
         outcome = state.get("call_result")
+        if outcome == STRUCTURED_OUTPUT_MISSING:
+            # The call connected but nothing was extracted: no guessed result, a human
+            # reviews the call artifact instead.
+            attempt.status = "completed"
+            lead.status = "needs_review"
+            self.audit.record(lead.id, "structured_output_missing")
+            return {"workflow_status": "needs_review", "outcome": None, "call_result": None}
         if outcome_is_valid(outcome) and outcome.provider_call_id != attempt.provider_call_id:
             return {"workflow_status": lead.status, "outcome": None, "call_result": None}
         if outcome_is_valid(outcome) and outcome.call_status not in CALL_STATUSES:
