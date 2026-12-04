@@ -5,10 +5,11 @@
     "endedReason": "customer-ended-call",
     "call": {
       "id": "CALL_ID",
-      "type": "outboundPhoneCall",
-      "metadata": {"lead_id": "LEAD_ID", "call_type": "qualification"}
+      "phoneNumberId": "pn_test",
+      "customer": {
+        "number": "+12025550101"
+      }
     },
-    "customer": {"number": "+12025550101"},
     "analysis": {
       "summary": "Fictional buyer confirmed a cash purchase within three months and asked for a Saturday viewing.",
       "structuredData": {
@@ -21,7 +22,9 @@
         "budget_max": 470000,
         "budget_currency": "USD",
         "budget_confirmed": "yes",
-        "areas": ["Fictional Heights"],
+        "areas": [
+          "Fictional Heights"
+        ],
         "property_type": "apartment",
         "bedrooms_min": 2,
         "timeline": "0_3_months",
@@ -35,7 +38,12 @@
     },
     "transcript": "AI: Hello, this is an AI assistant calling for Fictional Agency. This call is recorded. User: TRANSCRIPT-MARKER my number is +12025550101.",
     "artifact": {
-      "messages": [{"role": "user", "message": "TRANSCRIPT-MARKER Fictional Buyer speaking"}]
+      "messages": [
+        {
+          "role": "user",
+          "message": "TRANSCRIPT-MARKER Fictional Buyer speaking"
+        }
+      ]
     }
   }
 }

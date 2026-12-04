@@ -1,4 +1,3 @@
-import os
 from io import StringIO
 
 import pytest
@@ -7,6 +6,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect
 
 from backend.app.config import settings
+from backend.tests.postgres import local_test_database_url, requires_postgres
 
 TABLES = {
     "agencies", "leads", "suppression_entries", "call_attempts", "qualification_results",
@@ -35,15 +35,9 @@ def test_sqlite_migration_round_trip(tmp_path, monkeypatch):
     _round_trip("sqlite:///" + str(tmp_path / "migration_test.db"), monkeypatch)
 
 
-@pytest.mark.skipif(
-    not os.environ.get("TEST_DATABASE_URL"),
-    reason="TEST_DATABASE_URL not set; Postgres round-trip needs a disposable local database",
-)
+@requires_postgres
 def test_postgres_migration_round_trip(monkeypatch):
-    url = os.environ["TEST_DATABASE_URL"]
-    host = url.split("@")[-1].split("/")[0].split(":")[0]
-    assert host in {"localhost", "127.0.0.1", "::1"}, "TEST_DATABASE_URL must be a local database"
-    _round_trip(url, monkeypatch)
+    _round_trip(local_test_database_url(), monkeypatch)
 
 
 def _offline_sql(monkeypatch, url: str) -> str:

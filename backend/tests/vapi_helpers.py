@@ -29,7 +29,7 @@ def enable_vapi(monkeypatch) -> None:
     ))
     monkeypatch.setattr(settings, "vapi_api_key", SecretStr(API_KEY))
     monkeypatch.setattr(settings, "vapi_assistant_id", "assistant-test")
-    monkeypatch.setattr(settings, "vapi_phone_number_id", "phone-number-test")
+    monkeypatch.setattr(settings, "vapi_phone_number_id", "pn_test")
     monkeypatch.setattr(settings, "vapi_webhook_secret", SecretStr(WEBHOOK_SECRET))
 
 
@@ -41,7 +41,7 @@ def mock_vapi(call_id: str = "vapi-call-0001", status_code: int = 201, body=None
         return httpx.Response(status_code, json=payload)
 
     return VapiCallProvider(
-        api_key=API_KEY, assistant_id="assistant-test", phone_number_id="phone-number-test",
+        api_key=API_KEY, assistant_id="assistant-test", phone_number_id="pn_test",
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
 

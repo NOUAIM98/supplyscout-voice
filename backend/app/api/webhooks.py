@@ -112,6 +112,15 @@ def _process(session: Session, raw: bytes) -> dict[str, str]:
 
 def _apply(session: Session, report) -> str:
     attempt = CallAttemptRepository(session).for_provider_call(report.provider_call_id)
+    if attempt is None and report.customer_number:
+        # The dispatch that created this call may still be committing (it holds the
+        # lead row lock across the Vapi request). Wait on the locks of every lead with
+        # this number, then look again with a fresh snapshot.
+        session.scalars(
+            select(Lead.id).where(Lead.phone_e164 == report.customer_number)
+            .order_by(Lead.id).with_for_update()
+        ).all()
+        attempt = CallAttemptRepository(session).for_provider_call(report.provider_call_id)
     if attempt is None:
         return "unmatched"
     lead = session.scalar(

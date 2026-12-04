@@ -4,6 +4,7 @@ from time import monotonic
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..agent.graph import LeadAgent
@@ -89,6 +90,12 @@ def start_qualification(
     lead_id: str, agency_id: str | None = None, session: Session = Depends(get_db)
 ) -> LeadAgentState:
     lead = _get_lead(session, lead_id, agency_id)
+    # Hold the lead row for the whole dispatch: a concurrent trigger waits and then sees
+    # the new status, and a fast webhook for this call waits until the attempt is visible.
+    lead = session.scalar(
+        select(Lead).where(Lead.id == lead.id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
     state = _workflow_state(session, lead)
     if state["workflow_status"] != "lead_received":
         # Second trigger is a no-op: no new attempt, no new result (retries are Phase 3).

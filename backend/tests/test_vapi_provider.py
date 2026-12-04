@@ -49,7 +49,7 @@ def test_vapi_secrets_are_masked_in_repr(monkeypatch):
 def _vapi_settings(**overrides) -> Settings:
     values = dict(
         call_provider_mode="vapi", vapi_api_key=SecretStr(API_KEY),
-        vapi_assistant_id="assistant-test", vapi_phone_number_id="phone-number-test",
+        vapi_assistant_id="assistant-test", vapi_phone_number_id="pn_test",
         vapi_webhook_secret=SecretStr("secret"),
     )
     values.update(overrides)
@@ -91,7 +91,7 @@ def test_call_request_shape_and_pending_result(db_session, monkeypatch, no_netwo
     assert request.headers["authorization"] == f"Bearer {API_KEY}"
     body = json.loads(request.content)
     assert body["assistantId"] == "assistant-test"
-    assert body["phoneNumberId"] == "phone-number-test"
+    assert body["phoneNumberId"] == "pn_test"
     assert body["customer"] == {"number": HOT}
     assert body["metadata"] == {"lead_id": lead.id, "call_type": "qualification"}
     variables = body["assistantOverrides"]["variableValues"]

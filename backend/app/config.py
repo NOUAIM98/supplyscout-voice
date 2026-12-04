@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     rag_embedding_model: str = "BAAI/bge-small-en-v1.5"
     rag_embedding_cache_dir: str | None = None
     database_url: str | None = None
+    # Disposable LOCAL Postgres for the Postgres-only tests (migration round-trip,
+    # concurrency). Read from backend/.env like every other setting; never used by the app.
+    test_database_url: str | None = None
     portfolio_demo_only: bool = True
     demo_create_rate_limit: int = Field(default=10, gt=0)
     demo_create_rate_window_seconds: int = Field(default=3600, gt=0)

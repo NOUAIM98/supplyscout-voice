@@ -2,7 +2,13 @@
   "message": {
     "type": "end-of-call-report",
     "endedReason": "customer-ended-call",
-    "call": {"id": "CALL_ID", "metadata": {"lead_id": "LEAD_ID"}},
+    "call": {
+      "id": "CALL_ID",
+      "phoneNumberId": "pn_test",
+      "customer": {
+        "number": "+12025550101"
+      }
+    },
     "analysis": {
       "summary": "Fictional lead asked not to be called again.",
       "structuredData": {

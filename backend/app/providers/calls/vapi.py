@@ -56,6 +56,8 @@ class InvalidCallReport(ValueError):
 class EndOfCallReport:
     provider_call_id: str
     outcome: QualificationOutcome | None  # None: report present but unusable
+    customer_number: str | None = None
+    phone_number_id: str | None = None
 
 
 class VapiCallProvider:
@@ -129,7 +131,14 @@ def parse_end_of_call_report(payload: object) -> EndOfCallReport:
         outcome = _outcome(call_id, message)
     except InvalidCallReport:
         outcome = None
-    return EndOfCallReport(provider_call_id=call_id, outcome=outcome)
+    customer = call.get("customer")
+    number = customer.get("number") if isinstance(customer, dict) else None
+    phone_number_id = call.get("phoneNumberId")
+    return EndOfCallReport(
+        provider_call_id=call_id, outcome=outcome,
+        customer_number=number if isinstance(number, str) else None,
+        phone_number_id=phone_number_id if isinstance(phone_number_id, str) else None,
+    )
 
 
 def _outcome(call_id: str, message: dict) -> QualificationOutcome:
