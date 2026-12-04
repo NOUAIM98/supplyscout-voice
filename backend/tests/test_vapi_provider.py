@@ -29,12 +29,12 @@ def run(session, lead, provider):
 # --- settings and factory ---------------------------------------------------
 
 def test_vapi_settings_default_off(monkeypatch):
-    for name in ("CALL_PROVIDER_MODE", "VAPI_API_KEY", "VAPI_WEBHOOK_SECRET", "LIVE_CALLS_ENABLED"):
+    for name in ("CALL_PROVIDER_MODE", "VAPI_API_KEY", "VAPI_WEBHOOK_HMAC_SECRET", "LIVE_CALLS_ENABLED"):
         monkeypatch.delenv(name, raising=False)
     configured = Settings(_env_file=None)
     assert configured.call_provider_mode == "fake"
     assert configured.live_calls_enabled is False
-    assert configured.vapi_api_key is None and configured.vapi_webhook_secret is None
+    assert configured.vapi_api_key is None and configured.vapi_webhook_hmac_secret is None
     assert configured.vapi_base_url == "https://api.vapi.ai"
 
 
@@ -50,7 +50,7 @@ def _vapi_settings(**overrides) -> Settings:
     values = dict(
         call_provider_mode="vapi", vapi_api_key=SecretStr(API_KEY),
         vapi_assistant_id="assistant-test", vapi_phone_number_id="pn_test",
-        vapi_webhook_secret=SecretStr("secret"),
+        vapi_webhook_hmac_secret=SecretStr("secret"),
     )
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -61,7 +61,7 @@ def test_factory_builds_vapi_provider_when_fully_configured():
 
 
 @pytest.mark.parametrize("missing", [
-    "vapi_api_key", "vapi_assistant_id", "vapi_phone_number_id", "vapi_webhook_secret",
+    "vapi_api_key", "vapi_assistant_id", "vapi_phone_number_id", "vapi_webhook_hmac_secret",
 ])
 def test_factory_refuses_vapi_without_required_setting(missing):
     with pytest.raises(RuntimeError) as error:
@@ -72,7 +72,7 @@ def test_factory_refuses_vapi_without_required_setting(missing):
 
 def test_factory_refuses_blank_secret_and_plain_http():
     with pytest.raises(RuntimeError):
-        create_call_provider(_vapi_settings(vapi_webhook_secret=SecretStr("  ")))
+        create_call_provider(_vapi_settings(vapi_webhook_hmac_secret=SecretStr("  ")))
     with pytest.raises(RuntimeError, match="https"):
         create_call_provider(_vapi_settings(vapi_base_url="http://api.vapi.ai"))
 

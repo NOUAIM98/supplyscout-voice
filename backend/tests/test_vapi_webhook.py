@@ -1,5 +1,8 @@
 import hashlib
+import hmac
+import json
 import logging
+import time
 from uuid import uuid4
 
 import pytest
@@ -13,7 +16,7 @@ from backend.app.db.models import (
 )
 from backend.tests.helpers import COLD, HOT, OPT_OUT, create_demo_lead, start
 from backend.tests.vapi_helpers import (
-    WEBHOOK_SECRET, enable_vapi, pending_lead, post_webhook, report,
+    WEBHOOK_SECRET, enable_vapi, pending_lead, post_webhook, report, sign,
 )
 
 
@@ -37,29 +40,103 @@ def lead_status(session_factory, lead_id: str) -> str:
 def test_webhook_unconfigured_returns_503_and_stores_nothing(client, session_factory, monkeypatch):
     lead_id = pending_lead(session_factory)
     for value in (None, SecretStr(""), SecretStr("   ")):
-        monkeypatch.setattr(settings, "vapi_webhook_secret", value)
+        monkeypatch.setattr(settings, "vapi_webhook_hmac_secret", value)
         assert post_webhook(client, report("end_of_call_hot")).status_code == 503
     assert count(session_factory, WebhookReceipt) == 0
     assert lead_status(session_factory, lead_id) == "call_in_progress"
 
 
-@pytest.mark.parametrize("secret", [None, "", "wrong", WEBHOOK_SECRET + "x", WEBHOOK_SECRET[:-1]])
-def test_bad_secret_returns_401_and_stores_nothing(client, session_factory, secret):
-    lead_id = pending_lead(session_factory)
-    response = post_webhook(client, report("end_of_call_hot"), secret=secret)
+def _assert_rejected(response, session_factory, lead_id):
     assert response.status_code == 401
     assert count(session_factory, WebhookReceipt) == 0
     assert count(session_factory, QualificationResult) == 0
     assert lead_status(session_factory, lead_id) == "call_in_progress"
 
 
-def test_secret_in_query_string_is_not_accepted(client, session_factory):
-    pending_lead(session_factory)
+def test_hmac_valid_signature_is_processed(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    assert post_webhook(client, report("end_of_call_hot")).json() == {"status": "processed"}
+    assert lead_status(session_factory, lead_id) == "completed"
+
+
+@pytest.mark.parametrize("secret", [None, "", "wrong", WEBHOOK_SECRET + "x", WEBHOOK_SECRET[:-1]])
+def test_hmac_wrong_or_missing_secret_returns_401_and_stores_nothing(client, session_factory, secret):
+    lead_id = pending_lead(session_factory)
+    _assert_rejected(post_webhook(client, report("end_of_call_hot"), secret=secret),
+                     session_factory, lead_id)
+
+
+def test_hmac_tampered_body_returns_401(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    original = report("end_of_call_hot")
+    tampered = original.replace(b'"financing": "cash"', b'"financing": "needs_mortgage"')
+    assert tampered != original
+    _assert_rejected(post_webhook(client, tampered, signed_body=original), session_factory, lead_id)
+
+
+@pytest.mark.parametrize("drop", ["x-signature", "x-timestamp"])
+def test_hmac_missing_header_returns_401(client, session_factory, drop):
+    lead_id = pending_lead(session_factory)
+    body = report("end_of_call_hot")
+    timestamp = str(int(time.time()))
+    headers = {"content-type": "application/json", "x-timestamp": timestamp,
+               "x-signature": sign(body, timestamp)}
+    del headers[drop]
+    _assert_rejected(client.post("/api/v1/webhooks/vapi", content=body, headers=headers),
+                     session_factory, lead_id)
+
+
+@pytest.mark.parametrize("offset", [-901, 901, -86400, 86400])
+def test_hmac_stale_or_future_timestamp_returns_401(client, session_factory, offset):
+    lead_id = pending_lead(session_factory)
+    timestamp = str(int(time.time()) + offset)
+    _assert_rejected(post_webhook(client, report("end_of_call_hot"), timestamp=timestamp),
+                     session_factory, lead_id)
+
+
+def test_hmac_signature_and_timestamp_in_wrong_place_rejected(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    body = report("end_of_call_hot")
+    timestamp = str(int(time.time()))
     response = client.post(
-        f"/api/v1/webhooks/vapi?x-vapi-secret={WEBHOOK_SECRET}",
-        content=report("end_of_call_hot"), headers={"content-type": "application/json"},
+        f"/api/v1/webhooks/vapi?x-timestamp={timestamp}&x-signature={sign(body, timestamp)}",
+        content=body, headers={"content-type": "application/json"},
     )
-    assert response.status_code == 401
+    _assert_rejected(response, session_factory, lead_id)
+    # Signing only the body (no timestamp prefix) is not the Vapi scheme either.
+    bare = hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
+    _assert_rejected(post_webhook(client, body, signature=bare), session_factory, lead_id)
+
+
+def test_hmac_milliseconds_timestamp_accepted(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    timestamp = str(int(time.time() * 1000))
+    assert post_webhook(client, report("end_of_call_hot"), timestamp=timestamp).json() == {
+        "status": "processed"}
+    assert lead_status(session_factory, lead_id) == "completed"
+
+
+def test_hmac_is_computed_over_raw_bytes(client, session_factory):
+    """Whitespace and key order differ from any re-serialisation of the parsed JSON."""
+    lead_id = pending_lead(session_factory)
+    fixture = report("end_of_call_hot")
+    raw = b'{ "message" :\n {"type":"end-of-call-report",  ' + fixture[fixture.index(b'"endedReason"'):]
+    payload = json.loads(raw)
+    assert json.dumps(payload).encode() != raw
+    assert json.dumps(payload, separators=(",", ":")).encode() != raw
+    # Signing the re-serialised JSON must fail ...
+    _assert_rejected(post_webhook(client, raw, signed_body=json.dumps(payload).encode()),
+                     session_factory, lead_id)
+    # ... and signing the exact raw bytes must pass.
+    assert post_webhook(client, raw).json() == {"status": "processed"}
+
+
+def test_hmac_uppercase_hex_signature_accepted(client, session_factory):
+    pending_lead(session_factory)
+    body = report("end_of_call_hot")
+    timestamp = str(int(time.time()))
+    assert post_webhook(client, body, timestamp=timestamp,
+                        signature=sign(body, timestamp).upper()).status_code == 200
 
 
 # --- malformed and irrelevant events ------------------------------------------

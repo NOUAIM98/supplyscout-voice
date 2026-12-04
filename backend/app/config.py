@@ -44,7 +44,10 @@ class Settings(BaseSettings):
     vapi_api_key: SecretStr | None = None
     vapi_assistant_id: str | None = None
     vapi_phone_number_id: str | None = None
-    vapi_webhook_secret: SecretStr | None = None
+    # HMAC custom credential: x-signature = hex(HMAC-SHA256(secret, f"{x-timestamp}.{raw body}")).
+    vapi_webhook_hmac_secret: SecretStr | None = None
+    # Must exceed Vapi's total retry delay: retries reuse the original timestamp.
+    vapi_webhook_max_skew_seconds: int = Field(default=900, gt=0)
     vapi_base_url: str = "https://api.vapi.ai"
     vapi_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
 

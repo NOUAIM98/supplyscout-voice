@@ -1,8 +1,11 @@
 """Provider webhooks. Vapi posts the end-of-call report here to resume the workflow.
 
 Order of checks, each failing closed:
-1. A webhook secret must be configured (503 otherwise) and match ``x-vapi-secret``
-   in constant time (401 otherwise). Nothing is stored before this passes.
+1. An HMAC secret must be configured (503 otherwise). ``x-signature`` must equal
+   hex(HMAC-SHA256(secret, f"{x-timestamp}.{raw body}")), compared in constant time
+   over the raw bytes before any JSON parsing, and ``x-timestamp`` must be within
+   ``VAPI_WEBHOOK_MAX_SKEW_SECONDS`` of now (401 otherwise). Nothing is stored before
+   this passes.
 2. Only ``end-of-call-report`` messages are acted on; other Vapi events get 200 and
    are not stored.
 3. One WebhookReceipt per (provider, call id + event type), enforced by a unique
@@ -19,6 +22,7 @@ import hashlib
 import hmac
 import json
 import logging
+import time
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -57,19 +61,52 @@ class _NoDispatch:
 
 @router.post("/api/v1/webhooks/vapi")
 async def vapi_webhook(request: Request, session: Session = Depends(get_db)) -> dict[str, str]:
-    secret = settings.vapi_webhook_secret.get_secret_value() if settings.vapi_webhook_secret else ""
+    secret = (
+        settings.vapi_webhook_hmac_secret.get_secret_value()
+        if settings.vapi_webhook_hmac_secret else ""
+    )
     if not secret.strip():
         raise HTTPException(status_code=503, detail="Vapi webhook is not configured")
-    provided = request.headers.get("x-vapi-secret", "")
-    if not hmac.compare_digest(provided.encode(), secret.encode()):
-        raise HTTPException(status_code=401, detail="Invalid webhook secret")
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="Webhook body too large")
     raw = await request.body()
     if len(raw) > MAX_BODY_BYTES:
         raise HTTPException(status_code=413, detail="Webhook body too large")
+    if not verify_signature(
+        secret, raw, request.headers.get("x-timestamp"), request.headers.get("x-signature"),
+        max_skew_seconds=settings.vapi_webhook_max_skew_seconds,
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
     return await run_in_threadpool(_process, session, raw)
+
+
+def timestamp_seconds(value: str) -> float | None:
+    """``x-timestamp`` as Unix seconds. Values >= 1e11 are taken as milliseconds
+    (1e11 s is the year 5138; 1e11 ms is 1973), so both units are accepted."""
+    value = value.strip()
+    if not value.isdigit():
+        return None
+    number = int(value)
+    return number / 1000 if number >= 100_000_000_000 else float(number)
+
+
+def verify_signature(
+    secret: str, raw: bytes, timestamp: str | None, signature: str | None,
+    *, max_skew_seconds: int, now: float | None = None,
+) -> bool:
+    if not timestamp or not signature:
+        return False
+    seconds = timestamp_seconds(timestamp)
+    if seconds is None:
+        return False
+    current = time.time() if now is None else now
+    if abs(current - seconds) > max_skew_seconds:
+        return False
+    expected = hmac.new(
+        secret.encode(), timestamp.strip().encode() + b"." + raw, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature.strip().lower())
 
 
 def _process(session: Session, raw: bytes) -> dict[str, str]:

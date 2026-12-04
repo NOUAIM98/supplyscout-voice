@@ -1,5 +1,8 @@
 """Vapi test helpers. No network: every HTTP call goes through httpx.MockTransport."""
+import hashlib
+import hmac
 import json
+import time
 from pathlib import Path
 
 import httpx
@@ -30,7 +33,7 @@ def enable_vapi(monkeypatch) -> None:
     monkeypatch.setattr(settings, "vapi_api_key", SecretStr(API_KEY))
     monkeypatch.setattr(settings, "vapi_assistant_id", "assistant-test")
     monkeypatch.setattr(settings, "vapi_phone_number_id", "pn_test")
-    monkeypatch.setattr(settings, "vapi_webhook_secret", SecretStr(WEBHOOK_SECRET))
+    monkeypatch.setattr(settings, "vapi_webhook_hmac_secret", SecretStr(WEBHOOK_SECRET))
 
 
 def mock_vapi(call_id: str = "vapi-call-0001", status_code: int = 201, body=None, requests=None):
@@ -66,8 +69,18 @@ def report_dict(name: str, call_id: str = "vapi-call-0001") -> dict:
     return json.loads(report(name, call_id))
 
 
-def post_webhook(client, body: bytes, secret: str | None = WEBHOOK_SECRET):
+def sign(body: bytes, timestamp: str, secret: str = WEBHOOK_SECRET) -> str:
+    return hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+
+
+def post_webhook(client, body: bytes, secret: str | None = WEBHOOK_SECRET,
+                 timestamp: str | None = None, signature: str | None = None,
+                 signed_body: bytes | None = None):
+    """POST with a valid HMAC by default; override pieces to forge a bad request."""
+    timestamp = str(int(time.time())) if timestamp is None else timestamp
     headers = {"content-type": "application/json"}
     if secret is not None:
-        headers["x-vapi-secret"] = secret
+        headers["x-timestamp"] = timestamp
+        headers["x-signature"] = signature or sign(
+            body if signed_body is None else signed_body, timestamp, secret)
     return client.post(WEBHOOK_URL, content=body, headers=headers)

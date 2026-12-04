@@ -14,7 +14,7 @@ def create_call_provider(settings: Settings) -> CallProvider:
                 ("VAPI_ASSISTANT_ID", settings.vapi_assistant_id),
                 ("VAPI_PHONE_NUMBER_ID", settings.vapi_phone_number_id),
                 # Without it no call result could ever be accepted back.
-                ("VAPI_WEBHOOK_SECRET", settings.vapi_webhook_secret),
+                ("VAPI_WEBHOOK_HMAC_SECRET", settings.vapi_webhook_hmac_secret),
             ) if not _present(value)
         ]
         if missing:
