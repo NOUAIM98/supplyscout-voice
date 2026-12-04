@@ -102,8 +102,12 @@ The backend reads only `message.artifact.structuredOutputs[VAPI_STRUCTURED_OUTPU
 
 - id missing, or `result: null` on a connected call → no result, lead `needs_review`, audit
   `structured_output_missing`;
-- any value outside the schema (unknown enum, wrong type) → lead `call_failed`, audit
-  `call_result_invalid`; nothing is guessed;
+- a field outside the schema (unknown enum, wrong type, out of range) → that field alone
+  becomes its unknown default (`"unknown"`, `null`, `[]`); every other field is kept and
+  scored; audit `structured_output_field_coerced` with the field names only, never values;
+- `opt_out_requested` or `wrong_number` unreadable → no result, lead `needs_review` (a
+  `false` default could call someone who asked to stop);
+- `result` not a JSON object → lead `call_failed`, audit `call_result_invalid`;
 - fields the person did not clearly answer should be omitted or `"unknown"`.
 
 ## `endedReason` mapping

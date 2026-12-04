@@ -20,6 +20,9 @@ from .state import LeadAgentState
 
 # call_result marker for a connected call whose structured output is missing or null.
 STRUCTURED_OUTPUT_MISSING = "structured_output_missing"
+SAFETY_FIELD_INVALID = "structured_output_safety_field_invalid"
+# Resume markers that park a connected call for human review; the marker is the audit event.
+NEEDS_REVIEW_MARKERS = frozenset({STRUCTURED_OUTPUT_MISSING, SAFETY_FIELD_INVALID})
 
 
 logger = logging.getLogger(__name__)
@@ -126,12 +129,13 @@ class LeadNodes:
             # Late or duplicate result: the lead has already moved on. Change nothing.
             return {"workflow_status": lead.status, "outcome": None, "call_result": None}
         outcome = state.get("call_result")
-        if outcome == STRUCTURED_OUTPUT_MISSING:
-            # The call connected but nothing was extracted: no guessed result, a human
-            # reviews the call artifact instead.
+        if isinstance(outcome, str) and outcome in NEEDS_REVIEW_MARKERS:
+            # The call connected but nothing usable was extracted (or an opt-out /
+            # wrong-number answer is unreadable): no guessed result, a human reviews the
+            # call artifact instead.
             attempt.status = "completed"
             lead.status = "needs_review"
-            self.audit.record(lead.id, "structured_output_missing")
+            self.audit.record(lead.id, outcome)
             return {"workflow_status": "needs_review", "outcome": None, "call_result": None}
         if outcome_is_valid(outcome) and outcome.provider_call_id != attempt.provider_call_id:
             return {"workflow_status": lead.status, "outcome": None, "call_result": None}

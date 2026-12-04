@@ -68,7 +68,11 @@ class InvalidCallReport(ValueError):
 
 # Why a connected call produced no outcome (``EndOfCallReport.problem``).
 STRUCTURED_OUTPUT_MISSING = "structured_output_missing"  # id absent or result null
-RESULT_INVALID = "result_invalid"  # present but fails QualificationExtraction
+RESULT_INVALID = "result_invalid"  # present but not a JSON object
+# opt_out_requested / wrong_number malformed: no safe default exists (False could call
+# someone who asked to stop), so the whole result goes to human review instead.
+SAFETY_FIELD_INVALID = "safety_field_invalid"
+SAFETY_FIELDS = frozenset({"opt_out_requested", "wrong_number"})
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,9 @@ class EndOfCallReport:
     recording_url: str | None = None
     customer_number: str | None = None
     phone_number_id: str | None = None
+    # Structured-output field NAMES whose value was out of enum or the wrong type and was
+    # replaced by the field's unknown/None default. Values are never kept.
+    coerced_fields: tuple[str, ...] = ()
 
 
 class VapiCallProvider:
@@ -198,7 +205,7 @@ def parse_end_of_call_report(payload: object, *, structured_output_id: str) -> E
     call_id = call.get("id") if isinstance(call, dict) else None
     if not isinstance(call_id, str) or not call_id.strip():
         raise InvalidCallReport("end-of-call report has no call id")
-    outcome, problem = _outcome(call_id, message, structured_output_id)
+    outcome, problem, coerced = _outcome(call_id, message, structured_output_id)
     customer = call.get("customer")
     number = customer.get("number") if isinstance(customer, dict) else None
     phone_number_id = call.get("phoneNumberId")
@@ -213,33 +220,54 @@ def parse_end_of_call_report(payload: object, *, structured_output_id: str) -> E
         recording_url=_recording_url(_artifact(message).get("recordingUrl")),
         customer_number=number if isinstance(number, str) else None,
         phone_number_id=phone_number_id if isinstance(phone_number_id, str) else None,
+        coerced_fields=coerced,
     )
+
+
+def coerce_result(result: dict) -> tuple[QualificationExtraction, tuple[str, ...]]:
+    """Validate each field on its own (spec 3.4): a value outside its enum, of the wrong
+    type or out of range becomes that field's default ("unknown", None, False or []),
+    and only its name is reported. Every other field is kept exactly as validated."""
+    kept, coerced = {}, []
+    for name in QualificationExtraction.model_fields:
+        if name not in result:
+            continue
+        try:
+            QualificationExtraction.model_validate({name: result[name]})
+        except ValidationError:
+            coerced.append(name)
+        else:
+            kept[name] = result[name]
+    return QualificationExtraction.model_validate(kept), tuple(sorted(coerced))
 
 
 def _outcome(
     call_id: str, message: dict, structured_output_id: str
-) -> tuple[QualificationOutcome | None, str | None]:
+) -> tuple[QualificationOutcome | None, str | None, tuple[str, ...]]:
     reason = message.get("endedReason")
     if reason in NO_ANSWER_REASONS:
-        return QualificationOutcome(call_status="no_answer", provider_call_id=call_id, reached="no"), None
+        return (QualificationOutcome(call_status="no_answer", provider_call_id=call_id,
+                                     reached="no"), None, ())
     if reason not in COMPLETED_REASONS:
-        return QualificationOutcome(call_status="failed", provider_call_id=call_id), None
+        return QualificationOutcome(call_status="failed", provider_call_id=call_id), None, ()
     outputs = _artifact(message).get("structuredOutputs")
     entry = outputs.get(structured_output_id) if isinstance(outputs, dict) else None
     result = entry.get("result") if isinstance(entry, dict) else None
     if result is None:
         # Connected, but extraction did not run or failed: a human must look at it.
-        return None, STRUCTURED_OUTPUT_MISSING
-    try:
-        data = QualificationExtraction.model_validate(result)
-    except ValidationError:
-        return None, RESULT_INVALID
+        return None, STRUCTURED_OUTPUT_MISSING, ()
+    if not isinstance(result, dict):
+        return None, RESULT_INVALID, ()
+    data, coerced = coerce_result(result)
+    if SAFETY_FIELDS.intersection(coerced):
+        return None, SAFETY_FIELD_INVALID, coerced
     values = data.model_dump(exclude={"budget_min", "budget_max"})
     values["areas"] = [area.strip() for area in data.areas if area.strip()]
     for name in ("budget_min", "budget_max"):
         amount = getattr(data, name)
         values[name] = None if amount is None else Decimal(str(amount))
-    return QualificationOutcome(call_status="completed", provider_call_id=call_id, **values), None
+    return (QualificationOutcome(call_status="completed", provider_call_id=call_id, **values),
+            None, coerced)
 
 
 def report_from_call(call: dict) -> dict:

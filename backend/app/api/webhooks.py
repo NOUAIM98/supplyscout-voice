@@ -40,7 +40,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..agent.graph import LeadAgent
-from ..agent.nodes import STRUCTURED_OUTPUT_MISSING, AgentDependencies
+from ..agent.nodes import SAFETY_FIELD_INVALID, STRUCTURED_OUTPUT_MISSING, AgentDependencies
 from ..config import settings
 from ..db.base import utc_now
 from ..db.models import CallArtifact, CallAttempt, Lead, WebhookReceipt
@@ -49,6 +49,7 @@ from ..db.session import get_db
 from ..providers.calls import disclosure
 from ..providers.calls.base import QualificationOutcome
 from ..providers.calls.guard import is_demo_lead
+from ..providers.calls.vapi import SAFETY_FIELD_INVALID as SAFETY_FIELD_INVALID_PROBLEM
 from ..providers.calls.vapi import STRUCTURED_OUTPUT_MISSING as STRUCTURED_OUTPUT_MISSING_PROBLEM
 from ..providers.calls.vapi import InvalidCallReport, parse_end_of_call_report
 
@@ -315,10 +316,14 @@ def _apply(session: Session, report) -> str:
     ):
         return "ignored"
     agent = LeadAgent(AgentDependencies(session=session, provider=_NoDispatch()))
-    call_result = (
-        STRUCTURED_OUTPUT_MISSING if report.problem == STRUCTURED_OUTPUT_MISSING_PROBLEM
-        else report.outcome
-    )
+    if report.coerced_fields:
+        # Field names only: the rejected values may be free text from the call.
+        AuditRepository(session).record(
+            lead.id, "structured_output_field_coerced", {"fields": list(report.coerced_fields)})
+    call_result = {
+        STRUCTURED_OUTPUT_MISSING_PROBLEM: STRUCTURED_OUTPUT_MISSING,
+        SAFETY_FIELD_INVALID_PROBLEM: SAFETY_FIELD_INVALID,
+    }.get(report.problem, report.outcome)
     if isinstance(call_result, QualificationOutcome) and call_result.call_status == "completed":
         # Only the transcript decides; the structured output cannot report these.
         call_result.ai_disclosure_delivered, call_result.recording_notice_delivered = (

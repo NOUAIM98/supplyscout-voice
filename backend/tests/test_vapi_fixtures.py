@@ -72,3 +72,16 @@ def test_unknown_ended_reason_fixture_fails_with_safe_reason(client, session_fac
     with session_factory() as session:
         event = session.scalar(select(AuditEvent).where(AuditEvent.event_type == "call_failed"))
         assert event.safe_payload == {"ended_reason": "pipeline-error-new-provider-reason"}
+
+
+def test_unknown_enum_fixture_is_coerced_and_scored(client, session_factory, monkeypatch):
+    enable_vapi(monkeypatch)
+    lead_id = pending_lead(session_factory)
+    assert post_webhook(client, report("end_of_call_unknown_enum")).json() == {"status": "processed"}
+    status, score, band, _ = final(client, lead_id)
+    assert status == "completed" and score is not None and score < 100
+    assert client.get(f"/api/v1/leads/{lead_id}/qualification").json()["timeline"] == "unknown"
+    with session_factory() as session:
+        event = session.scalar(select(AuditEvent).where(
+            AuditEvent.event_type == "structured_output_field_coerced"))
+        assert event.safe_payload == {"fields": ["timeline"]}

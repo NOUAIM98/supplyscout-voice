@@ -144,7 +144,9 @@ of `server.backoffPlan`, because retries reuse the original timestamp.
 | no answer / busy / voicemail | 200 `processed` | `unreached` |
 | unknown or error `endedReason` | 200 `processed` | `call_failed`; the raw value is in the audit payload only if it matches `^[a-z0-9.-]{1,80}$` |
 | connected, structured output missing or `result: null` | 200 `processed` | `needs_review`, no result |
-| connected, structured output fails validation | 200 `processed` | `call_failed` (`call_result_invalid`) |
+| connected, a field out of enum / wrong type / out of range | 200 `processed` | that field becomes `unknown`/None (areas `[]`), the rest is stored and scored; audit `structured_output_field_coerced {"fields": [names]}` |
+| connected, `opt_out_requested` or `wrong_number` unreadable | 200 `processed` | `needs_review`, no result (no safe default); audits `structured_output_field_coerced` + `structured_output_safety_field_invalid` |
+| connected, `result` is not a JSON object | 200 `processed` | `call_failed` (`call_result_invalid`) |
 | valid data | 200 `processed` | stored, scored, viewing, completed |
 
 **Disclosure** (`ai_disclosure_delivered`, `recording_notice_delivered`) is computed only

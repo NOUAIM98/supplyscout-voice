@@ -430,17 +430,55 @@ def test_missing_ended_reason_fails_with_empty_payload(client, session_factory):
         assert event.safe_payload == {}
 
 
-@pytest.mark.parametrize("old,new", [
-    (b'"timeline": "0_3_months"', b'"timeline": "soon"'),
-    (b'"budget_min": 430000', b'"budget_min": "lots"'),
-    (b'"reached": "yes"', b'"reached": "maybe"'),
+@pytest.mark.parametrize("old,new,field,status,score", [
+    (b'"timeline": "0_3_months"', b'"timeline": "soon"', "timeline", "completed", "lower"),
+    # budget_max alone still confirms the budget, so the score stays full.
+    (b'"budget_min": 430000', b'"budget_min": "lots"', "budget_min", "completed", "full"),
+    (b'"reached": "yes"', b'"reached": "maybe"', "reached", "unreached", None),
 ])
-def test_unusable_report_fails_without_guessing(client, session_factory, old, new):
+def test_bad_field_is_coerced_audited_by_name_and_rest_scored(
+        client, session_factory, caplog, old, new, field, status, score):
+    """Objective 2: one bad value no longer discards the call; it becomes unknown/None."""
     lead_id = pending_lead(session_factory)
     body = report("end_of_call_hot").replace(old, new)
+    with caplog.at_level(logging.DEBUG):
+        assert post_webhook(client, body).json() == {"status": "processed"}
+    assert lead_status(session_factory, lead_id) == status
+    with session_factory() as session:
+        event = session.scalar(select(AuditEvent).where(
+            AuditEvent.event_type == "structured_output_field_coerced"))
+        assert event.safe_payload == {"fields": [field]}
+    rejected = new.split(b": ")[1].strip(b'"').decode()
+    activity = client.get(f"/api/v1/leads/{lead_id}/activity").text
+    assert rejected not in activity and rejected not in caplog.text
+    if status == "completed":
+        qualification = client.get(f"/api/v1/leads/{lead_id}/qualification").json()
+        assert qualification[field] in ("unknown", None)
+        assert qualification["financing"] == "cash"  # the rest is kept
+        assert (qualification["score"] == 100) == (score == "full")  # scored, unknown scores 0
+        assert count(session_factory, QualificationResult) == 1
+
+
+def test_bad_safety_field_parks_lead_in_needs_review(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    body = report("end_of_call_hot").replace(
+        b'"opt_out_requested": false', b'"opt_out_requested": "maybe"')
     assert post_webhook(client, body).json() == {"status": "processed"}
-    assert lead_status(session_factory, lead_id) == "call_failed"
+    assert lead_status(session_factory, lead_id) == "needs_review"
     assert count(session_factory, QualificationResult) == 0
+    assert count(session_factory, Viewing) == 0
+    events = [e["event_type"] for e in client.get(f"/api/v1/leads/{lead_id}/activity").json()]
+    assert events[-2:] == ["structured_output_field_coerced", "structured_output_safety_field_invalid"]
+    # The artifact is kept so a human can read what was said.
+    assert client.get(f"/api/v1/leads/{lead_id}/call-artifact").status_code == 200
+
+
+def test_result_that_is_not_an_object_still_fails(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    payload = json.loads(report("end_of_call_hot"))
+    payload["message"]["artifact"]["structuredOutputs"]["so_test"]["result"] = ["yes"]
+    assert post_webhook(client, json.dumps(payload).encode()).json() == {"status": "processed"}
+    assert lead_status(session_factory, lead_id) == "call_failed"
     events = [e["event_type"] for e in client.get(f"/api/v1/leads/{lead_id}/activity").json()]
     assert events[-1] == "call_result_invalid"
 

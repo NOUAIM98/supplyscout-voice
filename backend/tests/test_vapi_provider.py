@@ -314,18 +314,53 @@ def test_parse_missing_fields_stay_unknown():
     assert (outcome.timeline, outcome.financing, outcome.budget_min) == ("unknown", "unknown", None)
 
 
-@pytest.mark.parametrize("change", [
-    {"timeline": "soon"}, {"financing": "loan"}, {"reached": "maybe"},
-    {"property_type": "castle"}, {"call_language": "de"},
-    {"budget_min": "lots"}, {"budget_max": -5}, {"budget_min": True},
-    {"bedrooms_min": 2.5}, {"bedrooms_min": 51}, {"areas": "Downtown"},
-    {"opt_out_requested": "no"}, {"reached": 1}, {"budget_currency": "dollars"},
+@pytest.mark.parametrize("change,expected", [
+    ({"timeline": "soon"}, "unknown"), ({"financing": "loan"}, "unknown"),
+    ({"reached": "maybe"}, "unknown"), ({"property_type": "castle"}, "unknown"),
+    ({"call_language": "de"}, None), ({"budget_min": "lots"}, None),
+    ({"budget_max": -5}, None), ({"budget_min": True}, None),
+    ({"bedrooms_min": 2.5}, None), ({"bedrooms_min": 51}, None),
+    ({"areas": "Downtown"}, []), ({"areas": ["ok", 7]}, []), ({"reached": 1}, "unknown"),
+    ({"budget_currency": "dollars"}, None), ({"preferred_slot_text": "x" * 201}, None),
+    ({"timeline": None}, "unknown"),
 ])
-def test_structured_output_unknown_enum_or_bad_type_is_invalid(change):
+def test_structured_output_bad_field_is_coerced_and_rest_kept(change, expected):
+    """Spec 3.4 (objective 2): only the bad field falls back to unknown/None."""
     payload = report_dict("end_of_call_hot")
     _result(payload).update(change)
     parsed = parse(payload)
-    assert parsed.outcome is None and parsed.problem == "result_invalid"
+    (name,) = change
+    assert parsed.problem is None and parsed.coerced_fields == (name,)
+    outcome = parsed.outcome
+    assert outcome.call_status == "completed" and getattr(outcome, name) == expected
+    reference = parse(report_dict("end_of_call_hot")).outcome
+    for other in ("reached", "budget_min", "budget_max", "budget_currency", "timeline",
+                  "financing", "purpose", "viewing_requested", "preferred_slot_text", "areas"):
+        if other != name:
+            assert getattr(outcome, other) == getattr(reference, other), other
+
+
+def test_structured_output_several_bad_fields_listed_sorted_by_name():
+    payload = report_dict("end_of_call_hot")
+    _result(payload).update({"timeline": "soon", "budget_min": "lots", "financing": 3})
+    parsed = parse(payload)
+    assert parsed.coerced_fields == ("budget_min", "financing", "timeline")
+    assert parsed.outcome.budget_max == Decimal("470000") and parsed.outcome.purpose == "live"
+
+
+def test_structured_output_valid_result_has_no_coerced_fields():
+    assert parse(report_dict("end_of_call_hot")).coerced_fields == ()
+
+
+@pytest.mark.parametrize("change", [{"opt_out_requested": "no"}, {"opt_out_requested": "yes"},
+                                    {"wrong_number": 1}, {"wrong_number": "true"}])
+def test_structured_output_bad_safety_field_needs_review_not_default(change):
+    """No safe default exists for an unreadable opt-out or wrong-number answer."""
+    payload = report_dict("end_of_call_hot")
+    _result(payload).update(change)
+    parsed = parse(payload)
+    assert parsed.outcome is None and parsed.problem == "safety_field_invalid"
+    assert parsed.coerced_fields == tuple(change)
 
 
 def test_structured_output_result_not_an_object_is_invalid():
