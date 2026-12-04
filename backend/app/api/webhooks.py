@@ -35,8 +35,8 @@ from ..agent.graph import LeadAgent
 from ..agent.nodes import STRUCTURED_OUTPUT_MISSING, AgentDependencies
 from ..config import settings
 from ..db.base import utc_now
-from ..db.models import CallAttempt, Lead, WebhookReceipt
-from ..db.repositories import CallAttemptRepository
+from ..db.models import CallArtifact, CallAttempt, Lead, WebhookReceipt
+from ..db.repositories import CallArtifactRepository, CallAttemptRepository
 from ..db.session import get_db
 from ..providers.calls import disclosure
 from ..providers.calls.base import QualificationOutcome
@@ -186,5 +186,16 @@ def _apply(session: Session, report) -> str:
         call_result.ai_disclosure_delivered, call_result.recording_notice_delivered = (
             disclosure.detect(report.messages, lead.preferred_language))
     agent.run(LeadAgent.resume_state(lead.id, call_result))
+    # Same transaction as the result: both commit or neither does.
+    CallArtifactRepository(session).add(CallArtifact(
+        id=str(uuid4()), call_attempt_id=attempt.id, ended_reason=report.ended_reason,
+        started_at=report.started_at, ended_at=report.ended_at,
+        duration_seconds=(
+            max(0, round((report.ended_at - report.started_at).total_seconds()))
+            if report.started_at and report.ended_at else None
+        ),
+        cost_usd=report.cost_usd, transcript=report.transcript,
+        recording_url=report.recording_url, disclosure_version=disclosure.DISCLOSURE_VERSION,
+    ))
     logger.info("Vapi call result applied lead_id=%s lead_status=%s", lead.id, lead.status)
     return "processed"

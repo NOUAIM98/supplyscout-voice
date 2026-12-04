@@ -4,7 +4,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .models import Agency, AuditEvent, CallAttempt, Lead, QualificationResult
+from .models import Agency, AuditEvent, CallArtifact, CallAttempt, Lead, QualificationResult
 from .models import SuppressionEntry, Viewing
 
 
@@ -148,4 +148,26 @@ class CallAttemptRepository:
     def for_provider_call(self, provider_call_id: str) -> CallAttempt | None:
         return self.session.scalar(
             select(CallAttempt).where(CallAttempt.provider_call_id == provider_call_id).limit(1)
+        )
+
+
+class CallArtifactRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def add(self, artifact: CallArtifact) -> CallArtifact:
+        if self.for_attempt(artifact.call_attempt_id) is not None:
+            raise AlreadyRecorded("Call artifact already recorded for this attempt")
+        self.session.add(artifact)
+        return artifact
+
+    def for_attempt(self, call_attempt_id: str) -> CallArtifact | None:
+        return self.session.scalar(
+            select(CallArtifact).where(CallArtifact.call_attempt_id == call_attempt_id)
+        )
+
+    def for_lead(self, lead_id: str) -> CallArtifact | None:
+        return self.session.scalar(
+            select(CallArtifact).join(CallAttempt, CallAttempt.id == CallArtifact.call_attempt_id)
+            .where(CallAttempt.lead_id == lead_id).order_by(CallArtifact.created_at.desc()).limit(1)
         )

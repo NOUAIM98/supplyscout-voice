@@ -141,3 +141,18 @@ def test_duplicate_audit_sequence_prevented_by_db(db_session):
     ])
     with pytest.raises(IntegrityError):
         db_session.flush()
+
+
+def test_duplicate_call_artifact_prevented_by_db(db_session):
+    from backend.app.db.models import CallArtifact
+    lead = make_lead(db_session)
+    attempt = CallAttempt(id=str(uuid4()), lead_id=lead.id, call_type="qualification",
+                          logical_idempotency_key=f"k-{lead.id}", attempt_number=1, status="completed")
+    db_session.add(attempt)
+    db_session.flush()
+    db_session.add_all([
+        CallArtifact(id=str(uuid4()), call_attempt_id=attempt.id, disclosure_version="v1"),
+        CallArtifact(id=str(uuid4()), call_attempt_id=attempt.id, disclosure_version="v1"),
+    ])
+    with pytest.raises(IntegrityError):
+        db_session.flush()

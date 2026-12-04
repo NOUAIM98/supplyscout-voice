@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 
 from backend.app.config import settings
 from backend.app.db.models import (
-    AuditEvent, CallAttempt, Lead, QualificationResult, SuppressionEntry, Viewing,
+    AuditEvent, CallArtifact, CallAttempt, Lead, QualificationResult, SuppressionEntry, Viewing,
     WebhookReceipt,
 )
 from backend.tests.helpers import COLD, HOT, OPT_OUT, create_demo_lead, start
@@ -50,6 +50,7 @@ def _assert_rejected(response, session_factory, lead_id):
     assert response.status_code == 401
     assert count(session_factory, WebhookReceipt) == 0
     assert count(session_factory, QualificationResult) == 0
+    assert count(session_factory, CallArtifact) == 0
     assert lead_status(session_factory, lead_id) == "call_in_progress"
 
 
@@ -375,10 +376,15 @@ def test_transcript_and_phone_never_logged_audited_or_stored(client, session_fac
         post_webhook(client, report("end_of_call_hot"))
         post_webhook(client, report("end_of_call_hot"))  # duplicate path too
         post_webhook(client, report("end_of_call_hot", call_id="vapi-unknown"))
+        activity = client.get(f"/api/v1/leads/{lead_id}/activity").text
+        artifact = client.get(f"/api/v1/leads/{lead_id}/call-artifact").json()
     assert "Vapi webhook handled status=processed" in caplog.text  # capture is live
     assert "Vapi webhook duplicate ignored" in caplog.text
     assert "TRANSCRIPT-MARKER" not in caplog.text and HOT not in caplog.text
     assert WEBHOOK_SECRET not in caplog.text
+    assert "TRANSCRIPT-MARKER" not in activity and HOT not in activity
+    # The transcript is kept for review, only behind the call-artifact endpoint.
+    assert "TRANSCRIPT-MARKER" in artifact["transcript"]
     with session_factory() as session:
         for event in session.scalars(select(AuditEvent)):
             blob = repr(event.safe_payload)
@@ -388,6 +394,72 @@ def test_transcript_and_phone_never_logged_audited_or_stored(client, session_fac
         summary = session.scalar(select(QualificationResult)).summary
         assert "TRANSCRIPT-MARKER" not in summary
     assert lead_status(session_factory, lead_id) == "completed"
+
+
+# --- call artifacts (G4) ------------------------------------------------------
+
+def test_call_artifact_stored_with_result(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    assert client.get(f"/api/v1/leads/{lead_id}/call-artifact").status_code == 404
+    post_webhook(client, report("end_of_call_hot"))
+    artifact = client.get(f"/api/v1/leads/{lead_id}/call-artifact").json()
+    assert artifact["ended_reason"] == "customer-ended-call"
+    assert artifact["duration_seconds"] == 192 and artifact["cost_usd"] == "0.2100"
+    assert artifact["started_at"].startswith("2026-11-27T10:00:00")
+    assert artifact["recording_url"] == "https://storage.vapi.example/rec_fixture_001.wav"
+    assert artifact["disclosure_version"] == "v1"
+    assert artifact["transcript"].startswith("AI: Hello Fictional")
+    with session_factory() as session:
+        stored = session.scalar(select(CallArtifact))
+        assert stored.call_attempt_id == session.scalar(select(CallAttempt)).id
+        assert "X-Amz-Signature" not in repr(vars(stored))  # presigned URL never stored
+
+
+def test_call_artifact_is_agency_scoped(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    post_webhook(client, report("end_of_call_hot"))
+    with session_factory() as session:
+        agency_id = session.get(Lead, lead_id).agency_id
+    assert client.get(f"/api/v1/leads/{lead_id}/call-artifact?agency_id={agency_id}").status_code == 200
+    assert client.get(f"/api/v1/leads/{lead_id}/call-artifact?agency_id=other").status_code == 404
+
+
+def test_call_artifact_hidden_in_portfolio_mode(client, session_factory, monkeypatch):
+    lead_id = pending_lead(session_factory)
+    post_webhook(client, report("end_of_call_hot"))
+    monkeypatch.setattr(settings, "portfolio_demo_only", True)
+    assert client.get(f"/api/v1/leads/{lead_id}/call-artifact").status_code == 403
+
+
+def test_call_artifact_kept_for_needs_review_and_no_answer(client, session_factory):
+    review = pending_lead(session_factory)
+    payload = json.loads(report("end_of_call_hot"))
+    payload["message"]["artifact"]["structuredOutputs"] = {}
+    post_webhook(client, json.dumps(payload).encode())
+    assert client.get(f"/api/v1/leads/{review}/call-artifact").json()["transcript"]
+    unreached = pending_lead(session_factory, phone=COLD, call_id="vapi-call-0002")
+    post_webhook(client, report("end_of_call_no_answer", call_id="vapi-call-0002"))
+    assert client.get(f"/api/v1/leads/{unreached}/call-artifact").json()["ended_reason"] == (
+        "customer-did-not-answer")
+
+
+def test_call_artifact_not_written_for_ignored_or_duplicate(client, session_factory):
+    pending_lead(session_factory)
+    post_webhook(client, report("end_of_call_hot"))
+    post_webhook(client, report("end_of_call_hot"))
+    post_webhook(client, report("end_of_call_hot", call_id="vapi-unknown"))
+    assert count(session_factory, CallArtifact) == 1
+
+
+@pytest.mark.parametrize("url", [
+    "https://storage.vapi.example/rec.wav?X-Amz-Signature=abc", "http://storage.vapi.example/rec.wav",
+])
+def test_call_artifact_drops_signed_or_plain_http_recording_url(client, session_factory, url):
+    lead_id = pending_lead(session_factory)
+    payload = json.loads(report("end_of_call_hot"))
+    payload["message"]["artifact"]["recordingUrl"] = url
+    post_webhook(client, json.dumps(payload).encode())
+    assert client.get(f"/api/v1/leads/{lead_id}/call-artifact").json()["recording_url"] is None
 
 
 # --- graph-level resume guards ----------------------------------------------

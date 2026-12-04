@@ -10,6 +10,7 @@ first name and, on the way back, the transcript.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import httpx
@@ -54,6 +55,13 @@ class EndOfCallReport:
     outcome: QualificationOutcome | None  # None: see ``problem``
     problem: str | None = None
     messages: tuple = ()  # artifact.messages, for the deterministic disclosure check
+    # Stored in call_artifacts only; never logged or audited.
+    ended_reason: str | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    cost_usd: Decimal | None = None
+    transcript: str | None = None
+    recording_url: str | None = None
     customer_number: str | None = None
     phone_number_id: str | None = None
 
@@ -138,6 +146,12 @@ def parse_end_of_call_report(payload: object, *, structured_output_id: str) -> E
     return EndOfCallReport(
         provider_call_id=call_id, outcome=outcome, problem=problem,
         messages=tuple(_artifact(message).get("messages") or ()),
+        ended_reason=_text(message.get("endedReason"), 100),
+        started_at=_timestamp(message.get("startedAt")),
+        ended_at=_timestamp(message.get("endedAt")),
+        cost_usd=_cost(message.get("cost")),
+        transcript=_text(_artifact(message).get("transcript"), 200_000),
+        recording_url=_recording_url(_artifact(message).get("recordingUrl")),
         customer_number=number if isinstance(number, str) else None,
         phone_number_id=phone_number_id if isinstance(phone_number_id, str) else None,
     )
@@ -167,6 +181,36 @@ def _outcome(
         amount = getattr(data, name)
         values[name] = None if amount is None else Decimal(str(amount))
     return QualificationOutcome(call_status="completed", provider_call_id=call_id, **values), None
+
+
+def _text(value: object, limit: int) -> str | None:
+    return value[:limit] if isinstance(value, str) and value.strip() else None
+
+
+def _timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _cost(value: object) -> Decimal | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    amount = Decimal(str(value))
+    if not amount.is_finite() or amount < 0 or amount >= 1_000_000:
+        return None
+    return amount.quantize(Decimal("0.0001"))
+
+
+def _recording_url(value: object) -> str | None:
+    # A query string means a signed/presigned link: temporary and a credential. Never keep it.
+    if not isinstance(value, str) or not value.startswith("https://") or "?" in value:
+        return None
+    return value[:500]
 
 
 def _artifact(message: dict) -> dict:

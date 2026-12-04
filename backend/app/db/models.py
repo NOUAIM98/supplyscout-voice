@@ -177,6 +177,24 @@ class WebhookReceipt(Base):
     status: Mapped[str] = mapped_column(String(30), default="received")
 
 
+class CallArtifact(Base):
+    """What happened on the call, for human review. Never logged, audited or in activity."""
+
+    __tablename__ = "call_artifacts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    call_attempt_id: Mapped[str] = mapped_column(ForeignKey("call_attempts.id"), unique=True)
+    ended_reason: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Only the private, non-presigned URL (needs the API key to fetch); presigned*Url never stored.
+    recording_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    disclosure_version: Mapped[str] = mapped_column(String(10))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class KnowledgeChunk(TimestampMixin, Base):
     __tablename__ = "knowledge_chunks"
     __table_args__ = (

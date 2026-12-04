@@ -13,7 +13,8 @@ from ..agent.state import LeadAgentState
 from ..config import settings
 from ..db.base import utc_now
 from ..db.models import Agency, Lead, QualificationResult, Viewing
-from ..db.repositories import AgencyRepository, AuditRepository, CallAttemptRepository
+from ..db.repositories import AgencyRepository, AuditRepository, CallArtifactRepository
+from ..db.repositories import CallAttemptRepository
 from ..db.repositories import LeadRepository, QualificationRepository, ViewingRepository
 from ..db.session import get_db
 from ..providers.calls.factory import create_call_provider
@@ -132,6 +133,22 @@ def get_call_attempts(lead_id: str, agency_id: str | None = None, session: Sessi
          "status": a.status, "provider_call_id": a.provider_call_id}
         for a in CallAttemptRepository(session).list_for_lead(lead_id)
     ]
+
+
+@router.get("/api/v1/leads/{lead_id}/call-artifact")
+def get_call_artifact(lead_id: str, agency_id: str | None = None, session: Session = Depends(get_db)) -> dict:
+    _get_lead(session, lead_id, agency_id)
+    artifact = CallArtifactRepository(session).for_lead(lead_id)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Call artifact not available")
+    return {
+        "call_attempt_id": artifact.call_attempt_id, "ended_reason": artifact.ended_reason,
+        "started_at": artifact.started_at, "ended_at": artifact.ended_at,
+        "duration_seconds": artifact.duration_seconds,
+        "cost_usd": None if artifact.cost_usd is None else str(artifact.cost_usd),
+        "transcript": artifact.transcript, "recording_url": artifact.recording_url,
+        "disclosure_version": artifact.disclosure_version, "created_at": artifact.created_at,
+    }
 
 
 @router.get("/api/v1/leads/{lead_id}/qualification", response_model=QualificationRead)

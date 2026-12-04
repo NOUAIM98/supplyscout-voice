@@ -10,7 +10,7 @@ from backend.tests.postgres import local_test_database_url, requires_postgres
 
 TABLES = {
     "agencies", "leads", "suppression_entries", "call_attempts", "qualification_results",
-    "viewings", "audit_events", "webhook_receipts", "knowledge_chunks",
+    "viewings", "audit_events", "webhook_receipts", "knowledge_chunks", "call_artifacts",
 }
 
 
