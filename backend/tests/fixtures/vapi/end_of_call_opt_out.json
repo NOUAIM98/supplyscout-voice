@@ -1,0 +1,17 @@
+{
+  "message": {
+    "type": "end-of-call-report",
+    "endedReason": "customer-ended-call",
+    "call": {"id": "CALL_ID", "metadata": {"lead_id": "LEAD_ID"}},
+    "analysis": {
+      "summary": "Fictional lead asked not to be called again.",
+      "structuredData": {
+        "reached": "yes",
+        "ai_disclosure_delivered": true,
+        "recording_notice_delivered": true,
+        "opt_out_requested": true
+      }
+    },
+    "transcript": "User: TRANSCRIPT-MARKER please stop calling me."
+  }
+}

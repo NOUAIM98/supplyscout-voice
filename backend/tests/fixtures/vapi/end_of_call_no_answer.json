@@ -1,0 +1,9 @@
+{
+  "message": {
+    "type": "end-of-call-report",
+    "endedReason": "customer-did-not-answer",
+    "call": {"id": "CALL_ID", "metadata": {"lead_id": "LEAD_ID"}},
+    "analysis": {},
+    "transcript": ""
+  }
+}

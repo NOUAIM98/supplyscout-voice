@@ -144,3 +144,8 @@ class CallAttemptRepository:
                 CallAttempt.attempt_number == 1,
             )
         )
+
+    def for_provider_call(self, provider_call_id: str) -> CallAttempt | None:
+        return self.session.scalar(
+            select(CallAttempt).where(CallAttempt.provider_call_id == provider_call_id).limit(1)
+        )

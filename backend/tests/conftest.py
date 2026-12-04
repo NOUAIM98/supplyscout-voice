@@ -1,3 +1,4 @@
+import logging
 import socket
 
 import pytest
@@ -36,6 +37,11 @@ def isolated_database(monkeypatch) -> None:
     # Never let a local backend/.env DATABASE_URL reach any test code path.
     monkeypatch.setattr(routes.settings, "database_url", None)
     routes._demo_create_attempts.clear()
+    # Alembic's fileConfig (migration tests) disables existing loggers; re-enable ours
+    # so log-privacy assertions never pass vacuously on an empty capture.
+    for name, logger in logging.root.manager.loggerDict.items():
+        if name.startswith("backend") and isinstance(logger, logging.Logger):
+            logger.disabled = False
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     app.dependency_overrides[get_db] = override_get_db

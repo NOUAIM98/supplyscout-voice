@@ -12,6 +12,7 @@ class LeadAgent:
         builder = StateGraph(LeadAgentState)
         builder.add_node("check_call_allowed", nodes.check_call_allowed)
         builder.add_node("dispatch_qualification_call", nodes.dispatch_qualification_call)
+        builder.add_node("receive_call_result", nodes.receive_call_result)
         builder.add_node("store_qualification", nodes.store_qualification)
         builder.add_node("score_lead", nodes.score_lead)
         builder.add_node("request_viewing", nodes.request_viewing)
@@ -20,6 +21,7 @@ class LeadAgent:
         builder.add_conditional_edges(START, self._entry, {
             "check_call_allowed": "check_call_allowed",
             "dispatch_qualification_call": "dispatch_qualification_call",
+            "receive_call_result": "receive_call_result",
             "stop": END,
         })
         builder.add_conditional_edges(
@@ -27,12 +29,13 @@ class LeadAgent:
             lambda s: "dispatch" if s["workflow_status"] == "call_queued" else "stop",
             {"dispatch": "dispatch_qualification_call", "stop": END},
         )
-        builder.add_conditional_edges(
-            "dispatch_qualification_call",
-            lambda s: "store" if s["workflow_status"] == "call_in_progress" and s.get("outcome")
-            else "stop",
-            {"store": "store_qualification", "stop": END},
-        )
+        for node in ("dispatch_qualification_call", "receive_call_result"):
+            builder.add_conditional_edges(
+                node,
+                lambda s: "store" if s["workflow_status"] == "call_in_progress" and s.get("outcome")
+                else "stop",
+                {"store": "store_qualification", "stop": END},
+            )
         builder.add_edge("store_qualification", "score_lead")
         builder.add_conditional_edges("score_lead", self._after_score, {
             "request_viewing": "request_viewing", "complete": "complete", "stop": END,
@@ -48,6 +51,14 @@ class LeadAgent:
             "score": None, "score_band": None, "compliance_flags": [],
             "blocked_reason": None, "viewing_id": None, "errors": [],
             "knowledge_chunk_ids": [],
+        }
+
+    @staticmethod
+    def resume_state(lead_id: str, call_result: object) -> LeadAgentState:
+        """Entry state for a provider webhook delivering an asynchronous call result."""
+        return {
+            **LeadAgent.initial_state(lead_id),
+            "workflow_status": "call_in_progress", "call_result": call_result,
         }
 
     def run(self, state: LeadAgentState) -> LeadAgentState:
@@ -70,6 +81,8 @@ class LeadAgent:
             return "check_call_allowed"
         if status == "call_queued":
             return "dispatch_qualification_call"
+        if status == "call_in_progress" and "call_result" in state:
+            return "receive_call_result"
         return "stop"
 
     @staticmethod

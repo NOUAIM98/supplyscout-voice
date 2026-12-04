@@ -1,4 +1,4 @@
-from typing import Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 
 LeadWorkflowStatus = Literal[
@@ -27,3 +27,6 @@ class LeadAgentState(TypedDict):
     viewing_id: str | None
     errors: list[str]
     knowledge_chunk_ids: list[str]
+    # Set only when a provider webhook resumes the workflow (Phase 2, async calls):
+    # the parsed QualificationOutcome, or None/garbage for an unusable report.
+    call_result: NotRequired[Any]

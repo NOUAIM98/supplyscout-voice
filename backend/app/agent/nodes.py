@@ -92,9 +92,28 @@ class LeadNodes:
                 lead.id, type(exc).__name__,
             )
             return self._fail(lead, attempt, "call_dispatch_failed")
+        if outcome_is_valid(outcome):
+            attempt.provider_call_id = outcome.provider_call_id
+        return self._apply_outcome(lead, attempt, outcome)
+
+    def receive_call_result(self, state: LeadAgentState) -> dict:
+        """Resume an asynchronous call: apply the result delivered by the webhook."""
+        lead = self._lead(state)
+        attempt = self.attempts.for_operation(idempotency_key(lead.id))
+        if lead.status != "call_in_progress" or attempt is None or attempt.status != "in_progress":
+            # Late or duplicate result: the lead has already moved on. Change nothing.
+            return {"workflow_status": lead.status, "outcome": None, "call_result": None}
+        outcome = state.get("call_result")
+        if outcome_is_valid(outcome) and outcome.provider_call_id != attempt.provider_call_id:
+            return {"workflow_status": lead.status, "outcome": None, "call_result": None}
+        if outcome_is_valid(outcome) and outcome.call_status not in CALL_STATUSES:
+            # A webhook never carries a pending status; refuse rather than loop.
+            return {**self._fail(lead, attempt, "call_result_invalid"), "call_result": None}
+        return {**self._apply_outcome(lead, attempt, outcome), "call_result": None}
+
+    def _apply_outcome(self, lead: Lead, attempt: CallAttempt, outcome: object) -> dict:
         if not outcome_is_valid(outcome):
             return self._fail(lead, attempt, "call_result_invalid")
-        attempt.provider_call_id = outcome.provider_call_id
         if outcome.call_status == "failed":
             return self._fail(lead, attempt, "call_failed")
         if outcome.call_status not in CALL_STATUSES:
