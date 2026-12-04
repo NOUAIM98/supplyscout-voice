@@ -7,8 +7,10 @@
 backend (FastAPI + LangGraph). SupplyScout called many suppliers and ranked quotes
 across them; LeadVoice calls **one lead** and scores that lead on an absolute scale.
 
-**Phase 1 status:** backend domain only, fake provider only. The `frontend/` folder is
-still the SupplyScout UI and is stale until Phase 5. `ARCHITECTURE.md` and `MVP.md`
+**Status:** Phase 1 (lead domain, fake provider) and Phase 2 (Vapi adapter + call-result
+webhook) are built. Live calls stay off until you configure Vapi *and* pass every live
+guard (see [Vapi (Phase 2)](#vapi-phase-2)). The `frontend/` folder is still the
+SupplyScout UI and is stale until Phase 5. `ARCHITECTURE.md` and `MVP.md`
 describe the SupplyScout era.
 
 ## Workflow
@@ -20,6 +22,8 @@ describe the SupplyScout era.
 3. `check_call_allowed` — the fail-closed call guard (below). Blocked → `blocked`, no call attempt.
 4. `dispatch_qualification_call` — one idempotent attempt (`leadvoice:qualification:{lead_id}`),
    with optional bounded RAG context.
+   With Vapi the call is asynchronous: the lead waits in `call_in_progress` until the
+   end-of-call webhook resumes the graph at `receive_call_result`.
 5. `store_qualification` → `score_lead` — deterministic rubric (`backend/app/domain/scoring.py`).
 6. `request_viewing` when the lead asked for one, then `complete`.
 
@@ -88,7 +92,7 @@ Demo leads only accept fictional `+1202555010X` numbers. The last digit selects 
 
 ### What is simulated
 
-Everything about the call. Phase 1 has no telephony, no Vapi, ElevenLabs, WhatsApp, email,
+With the fake provider, everything about the call. There is no ElevenLabs, WhatsApp, email,
 calendar, CRM or Facebook integration. Viewing slots are free text from the (fake) call; an
 agent confirms them. No retries, quiet hours, duplicate-lead handling or auth yet (Phase 3+).
 
@@ -96,9 +100,46 @@ agent confirms them. No retries, quiet hours, duplicate-lead handling or auth ye
 
 `GET /health`, `GET /api/v1/runtime`, `POST /api/v1/leads`, `POST /api/v1/demo/leads`,
 `GET /api/v1/leads/{id}`, `POST /api/v1/leads/{id}/start-qualification`,
-`GET /api/v1/leads/{id}/{workflow|activity|call-attempts|qualification|viewing}`.
+`GET /api/v1/leads/{id}/{workflow|activity|call-attempts|qualification|viewing}`,
+`POST /api/v1/webhooks/vapi` (Vapi only; authenticated by `x-vapi-secret`).
 
 Every lead route accepts an optional `agency_id` query parameter; a mismatch returns 404.
+
+## Vapi (Phase 2)
+
+`CALL_PROVIDER_MODE=vapi` selects `backend/app/providers/calls/vapi.py`. The app refuses to
+start in that mode unless `VAPI_API_KEY`, `VAPI_ASSISTANT_ID`, `VAPI_PHONE_NUMBER_ID` and
+`VAPI_WEBHOOK_SECRET` are set and `VAPI_BASE_URL` is https. Even then a call is placed only
+when every guard passes: `PORTFOLIO_DEMO_ONLY=false`, `LIVE_CALLS_ENABLED=true`, the lead's
+country in `ALLOWED_CALL_COUNTRIES`, and (outside `APP_ENV=production`) the number in
+`ALLOWED_CALL_RECIPIENTS`. Demo leads always use the fake provider.
+
+Flow: `POST https://api.vapi.ai/call` returns a call id → attempt `in_progress`, lead
+`call_in_progress` → Vapi posts `end-of-call-report` to `/api/v1/webhooks/vapi` →
+receipt deduplicated → lead locked → result parsed and the graph resumed.
+
+| Webhook case | Response | Effect |
+|---|---|---|
+| no secret configured | 503 | nothing stored |
+| wrong / missing `x-vapi-secret` | 401 | nothing stored |
+| other Vapi event types | 200 `ignored` | nothing stored |
+| replay or concurrent duplicate | 200 `duplicate` | nothing changes |
+| unknown call id | 200 `unmatched` | receipt kept |
+| lead no longer `call_in_progress` | 200 `ignored` | receipt kept |
+| no answer / busy / voicemail | 200 `processed` | `unreached` |
+| unknown or error `endedReason` | 200 `processed` | `call_failed` |
+| connected but unusable data | 200 `processed` | `call_failed` (`call_result_invalid`) |
+| valid data | 200 `processed` | stored, scored, viewing, completed |
+
+The raw body (transcript, phone) is never logged, stored or audited; only its SHA-256 is
+kept. If call creation times out, the attempt is marked failed and a later webhook for it
+is ignored: no automatic retry (Phase 3). The assistant prompt and the structured-data
+schema the parser expects are in `docs/VAPI_ASSISTANT.md`. Tests use recorded fictional
+payloads in `backend/tests/fixtures/vapi/` through `httpx.MockTransport`: no network.
+
+**Before the first live call:** check the request and webhook shapes against Vapi's current
+docs (they are assumptions here), create the assistant from `docs/VAPI_ASSISTANT.md`, set
+its server URL and secret, and allowlist one test number you own.
 
 ## Local setup
 
