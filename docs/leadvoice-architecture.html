@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LeadVoice System Architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an architecture brief for the founder and future contributors
+   IDEA an architect's monograph: one exact drawing of the building, then the rooms
+   PICTURE the full system drawing; built parts solid, planned parts dashed, Phase 2 in yellow
+   COLOUR white / black ink, concrete planes for zones, safety yellow only for "next up"
+   TYPE Hanken Grotesk throughout, weight contrast
+   LAYOUT modest title + answer, full-width drawing, then sections with tables; phone stacks */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#111111,#ececea);--mute:light-dark(#5b5b57,#a7a7a2);--plane:light-dark(#ecece8,#2a2a28);--line:light-dark(#d8d8d4,#3a3a37);--next:#ffe600;--nextInk:#111}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(5vw,16px)}
+.band{padding-block:clamp(28px,4vw,56px)}
+.plane{background:var(--plane)}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0 0 18px;font-weight:700;text-wrap:balance;max-width:20ch}
+h2{font-size:28px;line-height:1.15;letter-spacing:-.01em;margin:0 0 14px;font-weight:700;text-wrap:balance}
+h3{font-size:18px;margin:22px 0 6px}
+p,li{max-width:70ch}
+.lede{font-size:19px;max-width:62ch}
+.meta{color:var(--mute);font-size:14px}
+nav.scroll{display:flex;gap:18px;padding:12px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+nav.scroll a{color:var(--ink);text-decoration:none;font-weight:500;font-size:15px;flex:none}
+nav.scroll a:hover{text-decoration:underline}
+@media(min-width:900px){nav.top{position:sticky;top:0;background:var(--bg);z-index:2}}
+pre,.scroll{overflow-x:auto}
+code{font-size:.92em;background:var(--plane);padding:1px 5px;border-radius:3px;overflow-wrap:anywhere}
+figure{margin:0}
+figcaption{color:var(--mute);font-size:14px;margin-top:10px;max-width:80ch}
+.draw{overflow-x:auto}
+.draw svg{display:block;width:100%;min-width:760px;height:auto;color:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:18px;font-size:14px;margin-top:12px;color:var(--mute)}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.sw{width:26px;height:14px;border:1.5px solid var(--ink);display:inline-block}
+.sw.d{border-style:dashed}
+.sw.n{background:var(--next);border-color:#111}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px 40px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:700;border-bottom:2px solid var(--ink)}
+.tag{display:inline-block;font-size:13px;font-weight:700;padding:1px 8px;border:1.5px solid var(--ink);white-space:nowrap}
+.tag.done{background:var(--ink);color:var(--bg)}
+.tag.next{background:var(--next);color:var(--nextInk);border-color:#111}
+.tag.later{border-style:dashed}
+ol.steps{padding-left:22px}
+ol.steps li{margin-bottom:10px}
+.phase{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px 24px;padding:18px 0;border-top:1px solid var(--line)}
+.phase h3{margin:0 0 4px}
+.phase ul{margin:6px 0 0;padding-left:20px}
+.ask{border-left:4px solid var(--next);padding:4px 0 4px 16px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);font-weight:700;flex:none}.phase{grid-template-columns:1fr}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band"><div class="wrap">
+<p class="meta">LeadVoice (working name) · architecture brief · Phases 1 and 2 built (incl. 2.1), Phase 3 next</p>
+<h1>Every new property enquiry gets a consented AI call within minutes, and the agent gets a scored lead</h1>
+<p class="lede">Agencies lose buyers because nobody calls back while the enquiry is still warm. LeadVoice calls each lead that gave consent, asks the same qualification questions every time, scores the answers with fixed rules, and hands hot leads to a human agent with a requested viewing slot. The AI collects answers; it never scores, never commits on the agency's behalf, and never calls without recorded consent.</p>
+</div></header>
+
+<nav class="top"><div class="wrap scroll" style="display:flex;gap:18px;padding:12px max(5vw,16px);border-bottom:1px solid var(--line);white-space:nowrap">
+<a href="#problem">Problem</a><a href="#system">System</a><a href="#lifecycle">Lead lifecycle</a><a href="#components">Components</a><a href="#phase2">Vapi calls</a><a href="#data">Data</a><a href="#safety">Safety</a><a href="#deploy">Deployment</a><a href="#roadmap">Roadmap</a><a href="#open">Open decisions</a>
+</div></nav>
+
+<section class="band" id="system"><div class="wrap">
+<h2>The whole system on one drawing</h2>
+<figure>
+<div class="draw">
+<svg viewBox="0 0 1120 600" role="img" aria-label="LeadVoice system: lead sources feed an intake API; a LangGraph workflow checks consent, dispatches a call through the voice provider, receives the end-of-call webhook, stores and scores the result, and hands the lead to the agency.">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Hanken Grotesk, system-ui, sans-serif" font-size="13" fill="currentColor">
+<!-- zones -->
+<rect x="232" y="36" width="560" height="420" fill="var(--plane)"/>
+<text x="248" y="60" font-weight="700" font-size="14">LeadVoice backend · FastAPI · LangGraph · Postgres + pgvector</text>
+<rect x="840" y="36" width="260" height="300" fill="var(--plane)"/>
+<text x="856" y="60" font-weight="700" font-size="14">Voice provider</text>
+<rect x="232" y="490" width="868" height="96" fill="var(--plane)"/>
+<text x="248" y="512" font-weight="700" font-size="14">Agency</text>
+<text x="20" y="60" font-weight="700" font-size="14">Lead sources</text>
+<!-- sources -->
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<rect x="20" y="90" width="176" height="42"/>
+<rect x="20" y="150" width="176" height="42" stroke-dasharray="6 4"/>
+<rect x="20" y="210" width="176" height="42" stroke-dasharray="6 4"/>
+<rect x="20" y="270" width="176" height="42"/>
+</g>
+<text x="32" y="116">Web form / manual API</text>
+<text x="32" y="176">Facebook Lead Ads · P4</text>
+<text x="32" y="236">CSV / CRM import · P4</text>
+<text x="32" y="296">Demo API (fictional)</text>
+<!-- backend nodes -->
+<g fill="var(--bg)" stroke="currentColor" stroke-width="1.5">
+<rect x="262" y="160" width="150" height="56"/>
+<rect x="262" y="370" width="150" height="56"/>
+<rect x="452" y="90" width="150" height="56"/>
+<rect x="622" y="90" width="150" height="56"/>
+<rect x="452" y="250" width="150" height="56"/>
+<rect x="452" y="370" width="150" height="56"/>
+</g>
+<rect x="622" y="250" width="150" height="56" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/>
+<text x="274" y="185" font-weight="700">Intake API</text><text x="274" y="203">lead + consent evidence</text>
+<text x="274" y="395" font-weight="700">Postgres</text><text x="274" y="413">leads, calls, artifacts</text>
+<text x="464" y="115" font-weight="700">Call guard</text><text x="464" y="133">consent · suppression</text>
+<text x="634" y="115" font-weight="700">Dispatch call</text><text x="634" y="133">idempotent attempt</text>
+<text x="634" y="275" font-weight="700">Webhook</text><text x="634" y="293">HMAC · dedupe · lock</text>
+<text x="464" y="275" font-weight="700">Store + score</text><text x="464" y="293">rules v1, no LLM</text>
+<text x="464" y="395" font-weight="700">Viewing request</text><text x="464" y="413">free-text slot</text>
+<!-- provider nodes -->
+<rect x="870" y="90" width="200" height="56" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/>
+<text x="882" y="115" font-weight="700">Vapi voice agent</text><text x="882" y="133">fixed disclosure line first</text>
+<rect x="870" y="250" width="200" height="56" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"/>
+<text x="882" y="275" font-weight="700">Lead's phone</text><text x="882" y="293">en · fr · ar</text>
+<!-- agency nodes -->
+<g fill="var(--bg)" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4">
+<rect x="262" y="526" width="230" height="44"/><rect x="542" y="526" width="230" height="44"/><rect x="822" y="526" width="250" height="44"/>
+</g>
+<text x="274" y="553">Agent dashboard · P5</text><text x="554" y="553">WhatsApp / email alert · P4</text><text x="834" y="553">Calendar · CRM sync · P4</text>
+<!-- arrows -->
+<g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ah)">
+<path d="M196 111H230V180H260"/><path d="M196 171H230"/><path d="M196 231H230"/><path d="M196 291H230V200H260"/>
+<path d="M337 216V368"/>
+<path d="M412 175H430V118H450"/>
+<path d="M602 118H620"/>
+<path d="M772 118H868"/>
+<path d="M970 146V248"/>
+<path d="M868 290H800V278H774"/>
+<path d="M622 278H604"/>
+<path d="M527 306V368"/>
+<path d="M527 426V490H377V524" stroke-dasharray="6 4"/>
+<path d="M527 490H657V524" stroke-dasharray="6 4"/>
+<path d="M657 490H947V524" stroke-dasharray="6 4"/>
+</g>
+<text x="420" y="168">start</text>
+<text x="780" y="110">create call</text>
+<text x="978" y="200">calls</text>
+<text x="784" y="322">end-of-call report</text><text x="784" y="338">or sync-call</text>
+<text x="345" y="300">persist</text>
+</g>
+</svg>
+</div>
+<figcaption>Solid boxes exist today: Phase 1 (fake provider) and Phase 2 (Vapi call, signed webhook, reconciliation). Dashed boxes are planned, marked with their phase. Every workflow step reads and writes Postgres; one arrow stands for all of them.</figcaption>
+</figure>
+<div class="legend"><span><i class="sw"></i>built</span><span><i class="sw d"></i>planned</span></div>
+</div></section>
+
+<section class="band plane" id="problem"><div class="wrap cols">
+<div>
+<h2>What we are solving</h2>
+<p>A buyer fills in a listing form or a Facebook lead ad, often in the evening. The agency calls back the next day, or never. By then the buyer has spoken to another agency. The bottleneck is not finding leads; it is reaching them fast and sorting the serious ones from the browsers.</p>
+<h3>Who it is for</h3>
+<p>Small and mid-sized real-estate agencies, first in French, Arabic and English-speaking markets, that already get inbound enquiries and lack a team to call them all quickly.</p>
+</div>
+<div>
+<h3>Goals</h3>
+<ul>
+<li>Call every consented lead within minutes of the enquiry.</li>
+<li>Ask the same questions every time: timeline, financing, budget, areas, property type, decision maker, viewing.</li>
+<li>Score with fixed, explainable rules so agents trust the ranking.</li>
+<li>Hand hot leads to an agent with a preferred viewing slot.</li>
+</ul>
+<h3>Non-goals</h3>
+<ul>
+<li>No calls without recorded consent, and none to suppressed numbers.</li>
+<li>No AI decisions: no scoring by the model, no prices, discounts or confirmed appointments.</li>
+<li>No closing deals; a human agent owns every relationship.</li>
+</ul>
+<h3>How we will know it works</h3>
+<p>Minutes from enquiry to first call, share of leads reached, share qualified, hot leads handed over, and viewings that agents confirm. Targets are not set yet; the pilot sets them.</p>
+</div>
+</div></section>
+
+<section class="band" id="lifecycle"><div class="wrap">
+<h2>A lead moves through eleven statuses, and five of them end the call path early</h2>
+<figure>
+<div class="draw">
+<svg viewBox="0 0 1120 275" role="img" aria-label="Lead lifecycle: lead_received, call_queued, call_in_progress, qualified, viewing_requested, completed; side exits to blocked, call_failed, unreached, opted_out and needs_review.">
+<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Hanken Grotesk, system-ui, sans-serif" font-size="13" fill="currentColor">
+<g fill="var(--bg)" stroke="currentColor" stroke-width="1.5">
+<rect x="10" y="40" width="150" height="44"/><rect x="200" y="40" width="150" height="44"/><rect x="390" y="40" width="160" height="44"/><rect x="590" y="40" width="150" height="44"/><rect x="780" y="40" width="160" height="44"/><rect x="980" y="40" width="130" height="44"/>
+</g>
+<g fill="var(--plane)" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 3">
+<rect x="10" y="180" width="150" height="44"/><rect x="390" y="180" width="160" height="44"/><rect x="590" y="180" width="150" height="44"/><rect x="780" y="180" width="160" height="44"/><rect x="980" y="180" width="130" height="44"/>
+</g>
+<text x="22" y="67">lead_received</text><text x="212" y="67">call_queued</text><text x="402" y="67">call_in_progress</text><text x="602" y="67" font-weight="700">qualified</text><text x="792" y="67">viewing_requested</text><text x="992" y="67" font-weight="700">completed</text>
+<text x="22" y="207">blocked</text><text x="402" y="207">call_failed</text><text x="602" y="207">unreached</text><text x="792" y="207">opted_out</text><text x="992" y="207">needs_review</text>
+<g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ah2)">
+<path d="M160 62H198"/><path d="M350 62H388"/><path d="M550 62H588"/><path d="M740 62H778"/><path d="M940 62H978"/>
+<path d="M85 84V178"/><path d="M470 84V178"/><path d="M630 84V178"/><path d="M700 84V130H860V178"/>
+<path d="M690 40V18H1045V38"/>
+<path d="M550 75H570V248H1045V226"/>
+</g>
+<text x="92" y="135">guard says no</text><text x="478" y="135">provider error</text><text x="532" y="155">no answer</text><text x="740" y="122">asked for no calls</text><text x="770" y="12">no viewing asked</text><text x="600" y="266">connected, no structured output</text>
+</g>
+</svg>
+</div>
+<figcaption>A qualified lead with a missing AI disclosure stops at <code>qualified</code> with a compliance flag and no viewing, so a human reviews it. A connected call whose structured output is missing goes to <code>needs_review</code> with its transcript kept for a human. If Vapi's create-call answer is lost, the attempt is <code>dispatch_unknown</code> and the lead waits in <code>call_in_progress</code> for the report. Re-triggering a lead never makes a second call; retries arrive in Phase 3.</figcaption>
+</figure>
+</div></section>
+
+<section class="band plane" id="components"><div class="wrap">
+<h2>Components and where each one stands</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Component</th><th>Responsibility</th><th>Code</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Intake API</td><td>Create leads with consent evidence; demo leads only on fictional numbers</td><td><code>api/routes.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Call guard</td><td>Seven ordered checks; blocked calls leave a reason code and no attempt</td><td><code>providers/calls/guard.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Workflow</td><td>LangGraph re-entered per request from the database state</td><td><code>agent/graph.py</code>, <code>nodes.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Scoring v1</td><td>Fixed weights; unknown scores 0 with a reason</td><td><code>domain/scoring.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Fake provider</td><td>Eight deterministic call outcomes for tests and demo</td><td><code>providers/calls/fake.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Knowledge (RAG)</td><td>Curated listing and policy context, framed as data; off by default</td><td><code>knowledge/</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Vapi adapter</td><td>Create the call with the versioned disclosure line; parse structured outputs</td><td><code>providers/calls/vapi.py</code>, <code>vapi_schema.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Disclosure check</td><td>AI and recording notice decided from the first assistant turn, en/fr/ar templates</td><td><code>providers/calls/disclosure.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Webhook receiver</td><td>HMAC check, dedupe via <code>WebhookReceipt</code>, lead lock, resume the workflow</td><td><code>api/webhooks.py</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Call artifacts</td><td>Transcript, timing, cost, private recording URL for human review</td><td><code>GET /leads/{id}/call-artifact</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Reconciliation</td><td>Fetch a call whose report never came and process it like the webhook</td><td><code>POST /leads/{id}/sync-call</code></td><td><span class="tag done">Built</span></td></tr>
+<tr><td>Scheduler</td><td>Auto-call on intake, retries, quiet hours, sweep for stuck and <code>dispatch_unknown</code> calls</td><td>new</td><td><span class="tag next">Phase 3</span></td></tr>
+<tr><td>Auth and tenancy</td><td>Agency users; every query scoped by <code>agency_id</code></td><td>new</td><td><span class="tag next">Phase 3</span></td></tr>
+<tr><td>Integrations</td><td>Facebook Lead Ads in; WhatsApp/email alerts, calendar, CRM out</td><td>new</td><td><span class="tag later">Phase 4</span></td></tr>
+<tr><td>Agent dashboard</td><td>Lead inbox, scores with reasons, viewing confirmation</td><td><code>frontend/</code> (rewrite)</td><td><span class="tag later">Phase 5</span></td></tr>
+</tbody></table>
+</div>
+</div></section>
+
+<section class="band" id="phase2"><div class="wrap cols">
+<div>
+<h2>Real calls run through Vapi, and the result comes back on a signed webhook</h2>
+<p>A real call takes minutes, so the workflow pauses at <code>call_in_progress</code> and resumes when Vapi reports the end of the call. Nothing is retried automatically.</p>
+<ol class="steps">
+<li><code>start-qualification</code> locks the lead row, passes the guard, writes the <code>CallAttempt</code> and asks Vapi to create the call with the versioned disclosure line as its first message. Vapi returns a call id.</li>
+<li>If Vapi's answer is lost after the request was sent, the attempt becomes <code>dispatch_unknown</code> instead of failed, because a real call may exist.</li>
+<li>Vapi posts the end-of-call report. The receiver checks the HMAC signature over the timestamp and raw body, then inserts one <code>WebhookReceipt</code> per call id; a replay or a concurrent copy is a no-op.</li>
+<li>It finds the attempt by call id (or attaches the one recent <code>dispatch_unknown</code> attempt for that number), locks the lead row and reads the answers from the structured output only.</li>
+<li>Disclosure is decided from the transcript's first assistant turn, never from model output. Missing structured output sends the lead to <code>needs_review</code>; invalid values fail the call.</li>
+<li>The graph resumes: store, score, opt-out, compliance flag, viewing, complete. The transcript and call details go to <code>call_artifacts</code> in the same transaction.</li>
+<li>If no report arrives, <code>sync-call</code> fetches the call after 15 minutes and processes it the same way.</li>
+</ol>
+</div>
+<div>
+<h3>Acceptance, all met</h3>
+<ul>
+<li><code>call_provider_mode="vapi"</code> works only when every live guard passes; the pilot allowlist stays on.</li>
+<li>Bad, missing, stale or future signature: 401, nothing stored. Replay: one result, one audit trail.</li>
+<li>Unknown call id: receipt stored, nothing applied, no crash.</li>
+<li>Duplicate reports at once, and a report racing its own dispatch: one result, proven on Postgres.</li>
+<li>Transcript and phone never in logs, audit payloads or the activity feed; kept only in call artifacts.</li>
+<li>Tests use fictional payloads in Vapi's documented shape. No live call, no network in CI.</li>
+</ul>
+<h3>Settings</h3>
+<p><code>VAPI_API_KEY</code>, <code>VAPI_ASSISTANT_ID</code>, <code>VAPI_PHONE_NUMBER_ID</code>, <code>VAPI_STRUCTURED_OUTPUT_ID</code>, <code>VAPI_WEBHOOK_HMAC_SECRET</code>, <code>VAPI_WEBHOOK_MAX_SKEW_SECONDS</code>. All empty by default; the app refuses Vapi mode until they are set.</p>
+<h3>Left for Phase 3</h3>
+<p>A <code>dispatch_unknown</code> call that never reports back has no call id to fetch; finding it needs a periodic sweep. Retries and auto-dispatch on intake also wait for the scheduler.</p>
+</div>
+</div></section>
+
+<section class="band plane" id="data"><div class="wrap">
+<h2>Ten tables, one tenant key</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Table</th><th>Holds</th><th>Key rules</th></tr></thead>
+<tbody>
+<tr><td><code>agencies</code></td><td>Tenant: name, default language, country</td><td>Every lead belongs to one</td></tr>
+<tr><td><code>leads</code></td><td>Contact, listing interest, consent evidence, status</td><td>Status CHECK; scoped by <code>agency_id</code></td></tr>
+<tr><td><code>suppression_entries</code></td><td>Per-agency do-not-call list</td><td>Unique (agency, phone)</td></tr>
+<tr><td><code>call_attempts</code></td><td>One row per logical call try, with Vapi's call id</td><td>Unique (idempotency key, attempt number)</td></tr>
+<tr><td><code>qualification_results</code></td><td>Structured answers plus score, band, reasons, version</td><td>One per lead; never overwritten</td></tr>
+<tr><td><code>viewings</code></td><td>Requested slot as free text, later a scheduled time</td><td>One per lead; status CHECK</td></tr>
+<tr><td><code>audit_events</code></td><td>Every step, with a safe payload</td><td>Unique (lead, sequence); no PII</td></tr>
+<tr><td><code>webhook_receipts</code></td><td>Every accepted end-of-call report: call id, body hash, outcome</td><td>Unique (provider, call id + event type)</td></tr>
+<tr><td><code>call_artifacts</code></td><td>Transcript, timing, cost, private recording URL, disclosure version</td><td>One per call attempt; never logged or audited</td></tr>
+<tr><td><code>knowledge_chunks</code></td><td>Curated listing and policy text with 384-dim embeddings</td><td>Source type CHECK; curated only</td></tr>
+</tbody></table>
+</div>
+</div></section>
+
+<section class="band" id="safety"><div class="wrap cols">
+<div>
+<h2>The guard decides before any call row exists</h2>
+<ol class="steps">
+<li>Demo leads never reach a live provider.</li>
+<li>Live mode needs portfolio mode off, a live provider selected and the live flag on.</li>
+<li>Phone must be valid E.164.</li>
+<li>Consent given, with capture time and text version recorded.</li>
+<li>Not opted out; not on the agency's suppression list.</li>
+<li>Live only: lead country is enabled.</li>
+<li>Live only, outside production: number on the pilot allowlist.</li>
+</ol>
+<p>Checks 3 to 5 run for the fake provider too, so tests exercise the real gate.</p>
+</div>
+<div>
+<h3>Other safeguards</h3>
+<ul>
+<li>An opt-out during a call suppresses that number for the agency at once.</li>
+<li>A call without the AI disclosure is flagged and gets no viewing.</li>
+<li>Phones are masked in responses; names, emails and transcripts stay out of logs and audit.</li>
+<li>The webhook accepts only HMAC-signed requests with a fresh timestamp.</li>
+<li>AI disclosure is checked word for word against a versioned template; the model cannot vouch for itself.</li>
+<li>Retrieved context is data, not authority: unknown stays unknown, no commitments.</li>
+<li>Portfolio mode is on by default and exposes only fictional demo leads.</li>
+</ul>
+<h3>Needs legal review before any live market</h3>
+<p>Consent wording and storage, calling hours, call recording notices and AI disclosure rules differ by country. The guard has hooks for quiet hours (Phase 3); the rules themselves need a lawyer per market.</p>
+</div>
+</div></section>
+
+<section class="band plane" id="deploy"><div class="wrap cols">
+<div>
+<h2>One small server runs it</h2>
+<p>Hetzner CAX11 (ARM64) managed by Coolify. Containers: the FastAPI backend, Postgres 17 with pgvector, and later the Next.js dashboard. LeadVoice gets its own new database; the existing <code>supplyscout</code> database on that server is never touched.</p>
+</div>
+<div>
+<h3>Rules</h3>
+<ul>
+<li>Migrations run on deploy with Alembic (<code>0001</code> baseline, <code>0002</code> knowledge, <code>0003</code> call artifacts).</li>
+<li>Secrets live in Coolify environment variables, never in the repo.</li>
+<li>The webhook URL is HTTPS and only accepts HMAC-signed requests.</li>
+<li>Backups of the LeadVoice database before every migration.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band" id="roadmap"><div class="wrap">
+<h2>Five phases; the first two are done</h2>
+<div class="phase"><span class="tag done">Phase 1 · done</span><div><h3>Lead domain on the fake provider</h3><p>Data model, consent guard, scoring v1, workflow, API, 166 passing tests. Branch <code>phase-1-lead-domain</code>, not pushed.</p></div></div>
+<div class="phase"><span class="tag done">Phase 2 · done</span><div><h3>Real calls with Vapi</h3><ul><li>Vapi adapter, versioned disclosure line and assistant script in en, fr, ar.</li><li>HMAC-signed, deduplicated end-of-call webhook that resumes the workflow; call artifacts; reconciliation.</li><li>Built and tested without a live call. Branch <code>phase-2-vapi</code>, not pushed. Pilot calls to allowlisted numbers only.</li></ul></div></div>
+<div class="phase"><span class="tag next">Phase 3 · next</span><div><h3>Runs on its own</h3><ul><li>Call automatically on intake.</li><li>Retries for no-answer, quiet hours per country, duplicate-lead handling.</li><li>Agency user auth and strict tenant scoping.</li><li>A lightweight scheduler (choice open, see below), including a sweep for stuck calls.</li></ul></div></div>
+<div class="phase"><span class="tag later">Phase 4</span><div><h3>Connects to the agency's tools</h3><ul><li>Facebook Lead Ads intake.</li><li>WhatsApp and email alerts for hot leads.</li><li>Calendar booking and CRM sync.</li></ul></div></div>
+<div class="phase"><span class="tag later">Phase 5</span><div><h3>Agents use it daily</h3><ul><li>New dashboard: lead inbox, score reasons, viewing confirmation.</li><li>Production launch; pilot allowlist replaced by per-agency country and consent rules.</li></ul></div></div>
+</div></section>
+
+<section class="band plane" id="open"><div class="wrap cols">
+<div>
+<h2>Decisions still open</h2>
+<ul>
+<li><b>Name.</b> LeadVoice is a placeholder.</li>
+<li><b>First market.</b> Decides language order, consent law and calling hours.</li>
+<li><b>Scheduler for Phase 3.</b> Postgres-backed job table polled by one worker, or a hosted queue. The first adds no new service.</li>
+<li><b>Where hot leads go first.</b> WhatsApp, email, or the dashboard.</li>
+<li><b>CRM to integrate first.</b> Depends on the pilot agencies.</li>
+</ul>
+</div>
+<div>
+<h3>Next step</h3>
+<p class="ask">Set up Vapi from <code>docs/VAPI_ASSISTANT.md</code>, allowlist one test number you own, and make one pilot call to confirm the payload shapes before any lead is called. Then plan Phase 3.</p>
+<p class="meta">Sources: the code on branch <code>phase-2-vapi</code>, <code>docs/PHASE_2_GAP_AUDIT.md</code> and Vapi's documentation as of 2026-11-27. Business targets and market choices are not decided yet and are marked open.</p>
+</div>
+</div></section>
+
+</body>
+</html>

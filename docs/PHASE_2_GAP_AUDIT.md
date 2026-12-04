@@ -45,3 +45,18 @@ Status key: **met** · **partial** · **missing**. "→ G#" names the Phase 2.1 
 Conftest logger re-enable and the live-capture privacy assertion; one receipt per call
 (`provider_event_id = f"{call_id}:end-of-call-report"`); lead row lock; the
 `receive_call_result` resume node; mapping that never guesses values.
+
+## Resolution (Phase 2.1)
+
+| Row | Closed by | Commit |
+|---|---|---|
+| AC-1, D-5 | G2: `VAPI_STRUCTURED_OUTPUT_ID` in the fail-closed startup check | `75805f0` |
+| AC-2, D-1 | G1: HMAC-SHA256 over `f"{x-timestamp}.{raw_body}"`, skew window, shared secret removed | `f33af0a` |
+| AC-3 | G5 extends it: unknown id attaches to exactly one recent `dispatch_unknown` attempt | `1df1f4a` |
+| AC-4, D-8 | G7: `TEST_DATABASE_URL` read via settings; two Postgres concurrency tests; dispatch holds the lead lock | `a0d3f03` |
+| AC-5, D-3 | G4: `call_artifacts` + `GET /leads/{id}/call-artifact`; never in logs, audit or activity | `85f3b0b` |
+| AC-6, D-2 | G2/G3/G5: canonical fixture shape, `artifact.structuredOutputs`, no `metadata` | `75805f0` |
+| D-4 | G5: `dispatch_unknown` | `1df1f4a` |
+| D-6 | G3: disclosure from the first assistant turn, versioned templates | `75805f0` |
+| D-7 | G6: `POST /leads/{id}/sync-call` | `90fe5b6` |
+| D-9 | Phase 2.1 report uses the required format | — |
