@@ -1,0 +1,42 @@
+{
+  "message": {
+    "type": "end-of-call-report",
+    "endedReason": "customer-ended-call",
+    "startedAt": "2026-11-27T10:00:00.000Z",
+    "endedAt": "2026-11-27T10:03:12.000Z",
+    "cost": 0.21,
+    "call": {
+      "id": "CALL_ID",
+      "phoneNumberId": "pn_test",
+      "customer": {
+        "number": "+12025550106"
+      }
+    },
+    "artifact": {
+      "transcript": "AI: Hello Fictional, this is an AI assistant calling about your property enquiry DEMO-LISTING-001. This call is recorded. Is now a good time? User: TRANSCRIPT-MARKER yes, my number is +12025550106.",
+      "messages": [
+        {
+          "role": "assistant",
+          "message": "Hello Fictional, this is an AI assistant calling about your property enquiry DEMO-LISTING-001. This call is recorded. Is now a good time?"
+        },
+        {
+          "role": "user",
+          "message": "TRANSCRIPT-MARKER wrong number"
+        }
+      ],
+      "recordingUrl": "https://storage.vapi.example/rec_fixture_006.wav",
+      "presignedRecordingUrl": "https://storage.vapi.example/rec_fixture_006.wav?X-Amz-Signature=fixture",
+      "structuredOutputs": {
+        "so_test": {
+          "name": "lead_qualification",
+          "result": {
+            "reached": "yes",
+            "wrong_number": true,
+            "summary": "Fictional person answering said this is a wrong number.",
+            "call_language": "en"
+          }
+        }
+      }
+    }
+  }
+}

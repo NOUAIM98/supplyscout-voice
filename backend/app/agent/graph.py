@@ -54,11 +54,14 @@ class LeadAgent:
         }
 
     @staticmethod
-    def resume_state(lead_id: str, call_result: object) -> LeadAgentState:
+    def resume_state(
+        lead_id: str, call_result: object, ended_reason: str | None = None
+    ) -> LeadAgentState:
         """Entry state for a provider webhook delivering an asynchronous call result."""
         return {
             **LeadAgent.initial_state(lead_id),
             "workflow_status": "call_in_progress", "call_result": call_result,
+            "ended_reason": ended_reason,
         }
 
     def run(self, state: LeadAgentState) -> LeadAgentState:

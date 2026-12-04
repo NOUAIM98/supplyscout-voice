@@ -132,14 +132,17 @@ of `server.backoffPlan`, because retries reuse the original timestamp.
 | Webhook case | Response | Effect |
 |---|---|---|
 | no HMAC secret configured | 503 | nothing stored |
+| body over 1 MB (1,000,000 bytes) | 413 | nothing stored, nothing parsed |
 | bad / missing signature or timestamp, stale or future timestamp | 401 | nothing stored |
 | other Vapi event types | 200 `ignored` | nothing stored |
-| replay or concurrent duplicate (same call id) | 200 `duplicate` | nothing changes |
+| `status-update` | 200 `recorded` (`ignored` once the attempt is terminal) | receipt `f"{call.id}:status-update:{status}"`; never changes the attempt or lead |
+| replay or concurrent duplicate (same event, same body hash) | 200 `duplicate` | nothing changes |
+| same event, different body hash | 200 `conflict` | audit `webhook_payload_conflict` (event name only); original data unchanged |
 | unknown call id, one recent `dispatch_unknown` attempt for that number | 200 `processed` | attached, then as below |
 | unknown call id otherwise | 200 `unmatched` | receipt kept |
 | lead no longer `call_in_progress` | 200 `ignored` | receipt kept |
 | no answer / busy / voicemail | 200 `processed` | `unreached` |
-| unknown or error `endedReason` | 200 `processed` | `call_failed` |
+| unknown or error `endedReason` | 200 `processed` | `call_failed`; the raw value is in the audit payload only if it matches `^[a-z0-9.-]{1,80}$` |
 | connected, structured output missing or `result: null` | 200 `processed` | `needs_review`, no result |
 | connected, structured output fails validation | 200 `processed` | `call_failed` (`call_result_invalid`) |
 | valid data | 200 `processed` | stored, scored, viewing, completed |
@@ -156,17 +159,29 @@ They never appear in logs, audit payloads or `activity`; the receipt keeps only 
 connection), the attempt becomes `dispatch_unknown` and the lead stays `call_in_progress`;
 nothing is retried. A later report with an unknown call id is attached to it when it is the
 only such attempt for that number and phone number id, under 30 minutes old. Errors before
-sending, 4xx/5xx and a missing id stay `call_failed`.
+sending, 4xx/5xx and a missing id stay `call_failed`, audited as `call_dispatch_failed`
+with `{"reason": "not_sent" | "http_4xx" | "http_5xx" | "invalid_response" | "missing_id"}`.
 
 **Reconciliation.** Vapi sends the report once unless `server.backoffPlan` says otherwise.
 `POST /api/v1/leads/{id}/sync-call` (attempt older than 15 minutes, with a call id) fetches
 `GET /call/{id}` and, if ended, processes it exactly like the webhook with the same dedup
 key. `dispatch_unknown` without a call id returns 409 `dispatch_unknown_without_call_id`:
-resolving those is the Phase 3 sweep.
+resolving those is the Phase 3 sweep. A sync receipt hashes the fetched call, not a webhook
+body, so it is stored as `sync_<status>` and a later webhook for that call is a `duplicate`,
+not a `conflict`.
+
+**Operator smoke test** (`backend/poc/vapi_smoke_call.py`, never run by the tests). Places one
+real call to a number passed as an argument, only with `CALL_PROVIDER_MODE=vapi`,
+`LIVE_CALLS_ENABLED=true`, `PORTFOLIO_DEMO_ONLY=false`, the number in
+`ALLOWED_CALL_RECIPIENTS`, and the operator typing exactly `CALL <last 4 digits>`. It creates
+a manual lead with `consent_source="operator_smoke_test"` and dispatches through the normal
+guarded workflow. Any refusal exits 2 before any database write or HTTP request.
 
 Assistant prompt and setup: `docs/VAPI_ASSISTANT.md`. Structured-output schema:
 `docs/vapi/structured_output_schema.json` (generated; a test keeps it in sync). Tests use
-fictional payloads in `backend/tests/fixtures/vapi/` through `httpx.MockTransport`.
+fictional payloads in `backend/tests/fixtures/vapi/` through `httpx.MockTransport`; an
+autouse guard in `backend/tests/conftest.py` fails any test that makes a non-mocked HTTP
+request or opens a non-local socket.
 
 ## Local setup
 

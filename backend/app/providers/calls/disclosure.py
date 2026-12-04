@@ -12,7 +12,9 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-DISCLOSURE_VERSION = "v1"
+# v2 (Phase 2 follow-up): names the agency the assistant acts for and tells the lead
+# they can ask not to be called again (spec 3.3). v1 was never used on a real call.
+DISCLOSURE_VERSION = "v2"
 
 # Vapi transcript roles for the assistant. The canonical fixture uses "assistant";
 # "bot" is accepted as well (unverified against a real call; see docs/VAPI_ASSISTANT.md).
@@ -29,17 +31,19 @@ class DisclosureTemplate:
 TEMPLATES: dict[str, DisclosureTemplate] = {
     "en": DisclosureTemplate(
         first_message=(
-            "Hello {first_name}, this is an AI assistant calling about your property "
-            "enquiry {listing_ref}. This call is recorded. Is now a good time?"
+            "Hello {first_name}, this is an AI assistant calling on behalf of {agency_name} "
+            "about your property enquiry {listing_ref}. This call is recorded, and you can "
+            "ask us to stop calling you at any time. Is now a good time?"
         ),
         ai_phrases=("this is an ai assistant",),
         recording_phrases=("this call is recorded",),
     ),
     "fr": DisclosureTemplate(
         first_message=(
-            "Bonjour {first_name}, ici un assistant IA qui vous appelle au sujet de votre "
-            "demande pour le bien {listing_ref}. Cet appel est enregistré. "
-            "Est-ce un bon moment ?"
+            "Bonjour {first_name}, ici un assistant IA qui vous appelle de la part de "
+            "{agency_name} au sujet de votre demande pour le bien {listing_ref}. Cet appel "
+            "est enregistré, et vous pouvez nous demander à tout moment de ne plus vous "
+            "appeler. Est-ce un bon moment ?"
         ),
         ai_phrases=("un assistant ia",),
         recording_phrases=("cet appel est enregistré",),
@@ -47,8 +51,9 @@ TEMPLATES: dict[str, DisclosureTemplate] = {
     # needs native review
     "ar": DisclosureTemplate(
         first_message=(
-            "مرحبا {first_name}، معك مساعد ذكاء اصطناعي يتصل بخصوص استفسارك عن العقار "
-            "{listing_ref}. هذه المكالمة مسجلة. هل الوقت مناسب الآن؟"
+            "مرحبا {first_name}، معك مساعد ذكاء اصطناعي يتصل نيابة عن {agency_name} بخصوص "
+            "استفسارك عن العقار {listing_ref}. هذه المكالمة مسجلة، ويمكنك أن تطلب منا التوقف "
+            "عن الاتصال بك في أي وقت. هل الوقت مناسب الآن؟"
         ),
         ai_phrases=("مساعد ذكاء اصطناعي",),
         recording_phrases=("هذه المكالمة مسجلة",),
@@ -76,9 +81,12 @@ def _template(language: str | None) -> DisclosureTemplate:
     return TEMPLATES.get(language or "en", TEMPLATES["en"])
 
 
-def first_message(language: str | None, *, first_name: str, listing_ref: str) -> str:
+def first_message(
+    language: str | None, *, first_name: str, listing_ref: str, agency_name: str = ""
+) -> str:
     return _template(language).first_message.format(
-        first_name=first_name or "", listing_ref=listing_ref or ""
+        first_name=first_name or "", listing_ref=listing_ref or "",
+        agency_name=agency_name or "",
     )
 
 

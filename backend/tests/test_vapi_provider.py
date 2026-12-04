@@ -98,10 +98,12 @@ def test_call_request_shape_and_pending_result(db_session, monkeypatch, no_netwo
     # Request-level metadata is not a verified Vapi field: nothing depends on it.
     assert "metadata" not in body
     assert body["assistantOverrides"]["firstMessage"] == (
-        "Hello Fictional, this is an AI assistant calling about your property enquiry "
-        "DEMO-LISTING-001. This call is recorded. Is now a good time?")
+        "Hello Fictional, this is an AI assistant calling on behalf of Fictional Agency about "
+        "your property enquiry DEMO-LISTING-001. This call is recorded, and you can ask us to "
+        "stop calling you at any time. Is now a good time?")
     variables = body["assistantOverrides"]["variableValues"]
     assert variables["lead_first_name"] == "Fictional"
+    assert variables["agency_name"] == "Fictional Agency"
     assert Decimal(variables["listing_price_min"]) == Decimal("420000")
     # Only the first name goes to the provider; no email, message or consent data.
     assert "Fictional Buyer" not in request.content.decode()
@@ -109,6 +111,63 @@ def test_call_request_shape_and_pending_result(db_session, monkeypatch, no_netwo
     assert (attempt.status, attempt.provider_call_id) == ("in_progress", "vapi-call-42")
     assert db_session.get(Lead, lead.id).status == "call_in_progress"
     assert db_session.scalar(select(func.count()).select_from(QualificationResult)) == 0
+
+
+@pytest.mark.parametrize("status_code,body,reason", [
+    (401, {"message": "unauthorized"}, "http_4xx"),
+    (500, {"error": "boom"}, "http_5xx"),
+    (201, {"status": "queued"}, "missing_id"),
+    (201, {"id": ""}, "missing_id"),
+    (201, ["not", "an", "object"], "missing_id"),
+])
+def test_vapi_rejection_audits_reason_code_only(db_session, monkeypatch, status_code, body, reason):
+    from backend.app.db.models import AuditEvent
+    enable_vapi(monkeypatch)
+    lead = make_lead(db_session)
+    run(db_session, lead, mock_vapi(status_code=status_code, body=body))
+    event = db_session.scalar(select(AuditEvent).where(AuditEvent.event_type == "call_dispatch_failed"))
+    assert event.safe_payload == {"reason": reason}
+    assert db_session.get(Lead, lead.id).status == "call_failed"
+
+
+def test_vapi_unreachable_audits_not_sent(db_session, monkeypatch):
+    import httpx
+    from backend.app.db.models import AuditEvent
+    from backend.app.providers.calls.vapi import VapiCallProvider
+    enable_vapi(monkeypatch)
+    lead = make_lead(db_session)
+
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    provider = VapiCallProvider(api_key=API_KEY, assistant_id="assistant-test",
+                                phone_number_id="pn_test",
+                                client=httpx.Client(transport=httpx.MockTransport(refuse)))
+    run(db_session, lead, provider)
+    event = db_session.scalar(select(AuditEvent).where(AuditEvent.event_type == "call_dispatch_failed"))
+    assert event.safe_payload == {"reason": "not_sent"}
+    assert db_session.scalar(select(CallAttempt)).status == "failed"
+
+
+def test_vapi_timeout_is_dispatch_unknown_not_failed(db_session, monkeypatch):
+    """Spec AC-2 lists timeout as a failure; Phase 2.1 G5 deliberately keeps a read timeout
+    recoverable (the call may exist), so it is dispatch_unknown with no failure audit."""
+    import httpx
+    from backend.app.db.models import AuditEvent
+    from backend.app.providers.calls.vapi import VapiCallProvider
+    enable_vapi(monkeypatch)
+    lead = make_lead(db_session)
+
+    def timeout(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    provider = VapiCallProvider(api_key=API_KEY, assistant_id="assistant-test",
+                                phone_number_id="pn_test",
+                                client=httpx.Client(transport=httpx.MockTransport(timeout)))
+    run(db_session, lead, provider)
+    assert db_session.scalar(select(CallAttempt)).status == "dispatch_unknown"
+    assert db_session.scalar(select(func.count()).select_from(AuditEvent).where(
+        AuditEvent.event_type == "call_dispatch_failed")) == 0
 
 
 @pytest.mark.parametrize("status_code,body", [

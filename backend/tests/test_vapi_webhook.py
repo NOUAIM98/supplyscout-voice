@@ -14,7 +14,7 @@ from backend.app.db.models import (
     AuditEvent, CallArtifact, CallAttempt, Lead, QualificationResult, SuppressionEntry, Viewing,
     WebhookReceipt,
 )
-from backend.tests.helpers import COLD, HOT, OPT_OUT, create_demo_lead, start
+from backend.tests.helpers import COLD, HOT, OPT_OUT, WARM, create_demo_lead, start
 from backend.tests.vapi_helpers import (
     WEBHOOK_SECRET, enable_vapi, pending_lead, post_webhook, report, sign,
 )
@@ -156,15 +156,96 @@ def test_end_of_call_without_call_id_is_400(client, session_factory):
 
 def test_other_vapi_events_are_acknowledged_and_not_stored(client, session_factory):
     lead_id = pending_lead(session_factory)
-    response = post_webhook(client, report("status_update"))
+    body = b'{"message": {"type": "conversation-update", "call": {"id": "vapi-call-0001"}}}'
+    response = post_webhook(client, body)
     assert response.status_code == 200 and response.json() == {"status": "ignored"}
     assert count(session_factory, WebhookReceipt) == 0
     assert lead_status(session_factory, lead_id) == "call_in_progress"
 
 
+def status_update(status: str, call_id: str = "vapi-call-0001") -> bytes:
+    return json.dumps({"message": {"type": "status-update", "status": status,
+                                   "call": {"id": call_id}}}).encode()
+
+
+def test_status_update_is_recorded_once_and_changes_nothing(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    events = count(session_factory, AuditEvent)
+    response = post_webhook(client, report("status_update"))
+    assert response.status_code == 200 and response.json() == {"status": "recorded"}
+    assert post_webhook(client, report("status_update")).json() == {"status": "duplicate"}
+    with session_factory() as session:
+        receipt = session.scalar(select(WebhookReceipt))
+        assert receipt.provider_event_id == "vapi-call-0001:status-update:in-progress"
+        assert session.scalar(select(CallAttempt)).status == "in_progress"
+    assert count(session_factory, WebhookReceipt) == 1
+    assert count(session_factory, AuditEvent) == events
+    assert lead_status(session_factory, lead_id) == "call_in_progress"
+
+
+def test_status_update_ended_before_report_does_not_finish_the_call(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    assert post_webhook(client, status_update("ended")).json() == {"status": "recorded"}
+    assert lead_status(session_factory, lead_id) == "call_in_progress"
+    assert count(session_factory, QualificationResult) == 0
+    assert post_webhook(client, report("end_of_call_hot")).json() == {"status": "processed"}
+    assert lead_status(session_factory, lead_id) == "completed"
+
+
+def _final_state(session_factory, client, lead_id):
+    with session_factory() as session:
+        attempt = session.scalar(select(CallAttempt))
+        audit = [e.event_type for e in session.scalars(
+            select(AuditEvent).where(AuditEvent.lead_id == lead_id).order_by(AuditEvent.sequence))]
+        return (lead_status(session_factory, lead_id), attempt.status, audit,
+                client.get(f"/api/v1/leads/{lead_id}/qualification").json()["score"])
+
+
+def test_report_and_status_update_in_either_order_give_identical_state(client, session_factory):
+    first = pending_lead(session_factory, call_id="vapi-call-0001")
+    post_webhook(client, status_update("ended", "vapi-call-0001"))
+    post_webhook(client, report("end_of_call_hot", call_id="vapi-call-0001"))
+    second = pending_lead(session_factory, phone=WARM, call_id="vapi-call-0002")
+    post_webhook(client, report("end_of_call_hot", call_id="vapi-call-0002"))
+    post_webhook(client, status_update("ended", "vapi-call-0002"))
+    a, b = _final_state(session_factory, client, first), _final_state(session_factory, client, second)
+    assert a == b and a[0] == "completed"
+
+
+def test_late_status_update_never_regresses_a_terminal_attempt(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    post_webhook(client, report("end_of_call_hot"))
+    events = count(session_factory, AuditEvent)
+    for status in ("in-progress", "ringing", "queued"):
+        assert post_webhook(client, status_update(status)).json() == {"status": "ignored"}
+    with session_factory() as session:
+        assert session.scalar(select(CallAttempt)).status == "completed"
+    assert lead_status(session_factory, lead_id) == "completed"
+    assert count(session_factory, AuditEvent) == events
+
+
+def test_status_update_without_call_id_is_400(client, session_factory):
+    body = b'{"message": {"type": "status-update", "status": "ended"}}'
+    assert post_webhook(client, body).status_code == 400
+    assert count(session_factory, WebhookReceipt) == 0
+
+
 def test_oversized_body_is_rejected(client, session_factory):
     body = b'{"message": {"type": "x", "pad": "' + b"a" * (2 * 1024 * 1024) + b'"}}'
     assert post_webhook(client, body).status_code == 413
+    assert count(session_factory, WebhookReceipt) == 0
+
+
+def test_body_just_over_one_megabyte_is_413_and_one_megabyte_is_accepted(client, session_factory):
+    from backend.app.api.webhooks import MAX_BODY_BYTES
+    assert MAX_BODY_BYTES == 1_000_000
+    prefix, suffix = b'{"message": {"type": "x", "pad": "', b'"}}'
+    pad = MAX_BODY_BYTES - len(prefix) - len(suffix)
+    exact = prefix + b"a" * pad + suffix
+    assert len(exact) == MAX_BODY_BYTES
+    assert post_webhook(client, exact).status_code == 200
+    over = prefix + b"a" * (pad + 1) + suffix
+    assert post_webhook(client, over).status_code == 413
     assert count(session_factory, WebhookReceipt) == 0
 
 
@@ -204,14 +285,36 @@ def test_replay_is_a_noop(client, session_factory):
     for _ in range(3):
         response = post_webhook(client, body)
         assert response.status_code == 200 and response.json() == {"status": "duplicate"}
-    # A replay with a different body for the same call is still the same event.
-    altered = report("end_of_call_opt_out")
-    assert post_webhook(client, altered).json() == {"status": "duplicate"}
     assert count(session_factory, WebhookReceipt) == 1
     assert count(session_factory, QualificationResult) == 1
     assert count(session_factory, Viewing) == 1
     assert count(session_factory, SuppressionEntry) == 0
     assert count(session_factory, AuditEvent) == events_after_first
+    assert client.get(f"/api/v1/leads/{lead_id}/qualification").json() == original
+
+
+def test_same_call_id_with_different_body_is_a_conflict(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    body = report("end_of_call_hot")
+    assert post_webhook(client, body).json() == {"status": "processed"}
+    events_after_first = count(session_factory, AuditEvent)
+    original = client.get(f"/api/v1/leads/{lead_id}/qualification").json()
+    altered = report("end_of_call_opt_out")
+    response = post_webhook(client, altered)
+    assert response.status_code == 200 and response.json() == {"status": "conflict"}
+    with session_factory() as session:
+        receipt = session.scalar(select(WebhookReceipt))
+        assert receipt.payload_hash == hashlib.sha256(body).hexdigest()
+        assert receipt.status == "processed"
+        conflict = session.scalar(select(AuditEvent).where(
+            AuditEvent.event_type == "webhook_payload_conflict"))
+        assert conflict.lead_id == lead_id
+        assert conflict.safe_payload == {"event": "end-of-call-report"}
+    assert count(session_factory, WebhookReceipt) == 1
+    assert count(session_factory, QualificationResult) == 1
+    assert count(session_factory, SuppressionEntry) == 0
+    assert count(session_factory, AuditEvent) == events_after_first + 1
+    assert lead_status(session_factory, lead_id) == "completed"
     assert client.get(f"/api/v1/leads/{lead_id}/qualification").json() == original
 
 
@@ -223,7 +326,8 @@ def test_concurrent_delivery_loser_does_nothing(client, session_factory):
         session.add(WebhookReceipt(
             id=str(uuid4()), provider="vapi",
             provider_event_id="vapi-call-0001:end-of-call-report",
-            provider_call_id="vapi-call-0001", payload_hash="0" * 64, status="received",
+            provider_call_id="vapi-call-0001",
+            payload_hash=hashlib.sha256(report("end_of_call_hot")).hexdigest(), status="received",
         ))
         session.commit()
     response = post_webhook(client, report("end_of_call_hot"))
@@ -296,6 +400,34 @@ def test_failed_call_report_marks_call_failed(client, session_factory):
     assert post_webhook(client, body).json() == {"status": "processed"}
     assert lead_status(session_factory, lead_id) == "call_failed"
     assert count(session_factory, QualificationResult) == 0
+
+
+@pytest.mark.parametrize("reason,payload", [
+    ("pipeline-error-openai-llm-failed", {"ended_reason": "pipeline-error-openai-llm-failed"}),
+    ("some.new-reason-2027", {"ended_reason": "some.new-reason-2027"}),
+    ("Call +12025550101 dropped", {}),
+    ("x" * 81, {}),
+    ("under_score", {}),
+])
+def test_unknown_ended_reason_fails_and_audits_only_safe_slugs(client, session_factory, reason, payload):
+    lead_id = pending_lead(session_factory)
+    body = report("end_of_call_hot").replace(b'"customer-ended-call"', json.dumps(reason).encode())
+    assert post_webhook(client, body).json() == {"status": "processed"}
+    assert lead_status(session_factory, lead_id) == "call_failed"
+    with session_factory() as session:
+        event = session.scalar(select(AuditEvent).where(AuditEvent.event_type == "call_failed"))
+        assert event.safe_payload == payload
+
+
+def test_missing_ended_reason_fails_with_empty_payload(client, session_factory):
+    lead_id = pending_lead(session_factory)
+    body = report("end_of_call_hot").replace(b'"endedReason": "customer-ended-call",', b"")
+    assert b"endedReason" not in body
+    assert post_webhook(client, body).json() == {"status": "processed"}
+    assert lead_status(session_factory, lead_id) == "call_failed"
+    with session_factory() as session:
+        event = session.scalar(select(AuditEvent).where(AuditEvent.event_type == "call_failed"))
+        assert event.safe_payload == {}
 
 
 @pytest.mark.parametrize("old,new", [
@@ -383,6 +515,9 @@ def test_transcript_and_phone_never_logged_audited_or_stored(client, session_fac
     assert "TRANSCRIPT-MARKER" not in caplog.text and HOT not in caplog.text
     assert WEBHOOK_SECRET not in caplog.text
     assert "TRANSCRIPT-MARKER" not in activity and HOT not in activity
+    # Spec AC-7: the recording URL is only behind the call-artifact endpoint as well.
+    assert "rec_fixture_001" not in activity and "storage.vapi.example" not in activity
+    assert artifact["recording_url"] == "https://storage.vapi.example/rec_fixture_001.wav"
     # The transcript is kept for review, only behind the call-artifact endpoint.
     assert "TRANSCRIPT-MARKER" in artifact["transcript"]
     with session_factory() as session:
@@ -407,7 +542,7 @@ def test_call_artifact_stored_with_result(client, session_factory):
     assert artifact["duration_seconds"] == 192 and artifact["cost_usd"] == "0.2100"
     assert artifact["started_at"].startswith("2026-11-27T10:00:00")
     assert artifact["recording_url"] == "https://storage.vapi.example/rec_fixture_001.wav"
-    assert artifact["disclosure_version"] == "v1"
+    assert artifact["disclosure_version"] == "v2"
     assert artifact["transcript"].startswith("AI: Hello Fictional")
     with session_factory() as session:
         stored = session.scalar(select(CallArtifact))

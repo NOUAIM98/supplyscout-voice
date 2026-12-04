@@ -15,12 +15,11 @@ def live_settings(**overrides) -> Settings:
     values = dict(
         _env_file=None, portfolio_demo_only=False, live_calls_enabled=True,
         allowed_call_countries="US", allowed_call_recipients=HOT, app_env="development",
+        call_provider_mode="vapi",
     )
     values.update(overrides)
-    configured = Settings(**values)
-    # The Literal only admits "fake" until Phase 2; simulate a selected live provider.
-    object.__setattr__(configured, "call_provider_mode", "live-test")
-    return configured
+    # A real, validated "vapi" Settings object: no forced or invalid provider mode.
+    return Settings(**values)
 
 
 def blocked_code(session, settings, lead, mode) -> str:
@@ -49,39 +48,38 @@ def test_valid_lead_passes_fake(db_session):
 
 
 def test_valid_lead_passes_live(db_session):
-    assert_call_allowed(db_session, live_settings(), make_lead(db_session), provider_mode="live-test")
+    assert_call_allowed(db_session, live_settings(), make_lead(db_session), provider_mode="vapi")
 
 
 def test_demo_lead_never_reaches_live_provider(db_session):
     lead = make_lead(db_session)
     AuditRepository(db_session).record(lead.id, "demo_lead_created")
-    assert blocked_code(db_session, live_settings(), lead, "live-test") == "demo_lead_live_provider"
+    assert blocked_code(db_session, live_settings(), lead, "vapi") == "demo_lead_live_provider"
 
 
 def test_portfolio_mode_blocks_live_before_other_checks(db_session):
     lead = make_lead(db_session, phone="not-a-phone", consent_given=False)
     configured = live_settings(portfolio_demo_only=True, live_calls_enabled=False)
-    assert blocked_code(db_session, configured, lead, "live-test") == "portfolio_demo_only"
+    assert blocked_code(db_session, configured, lead, "vapi") == "portfolio_demo_only"
 
 
 def test_live_provider_not_selected_blocks(db_session):
-    configured = live_settings()
-    object.__setattr__(configured, "call_provider_mode", "fake")
-    assert blocked_code(db_session, configured, make_lead(db_session), "live-test") == "live_provider_not_selected"
+    configured = live_settings(call_provider_mode="fake")
+    assert blocked_code(db_session, configured, make_lead(db_session), "vapi") == "live_provider_not_selected"
 
 
 def test_live_calls_disabled_blocks(db_session):
     configured = live_settings(live_calls_enabled=False)
-    assert blocked_code(db_session, configured, make_lead(db_session), "live-test") == "live_calls_disabled"
+    assert blocked_code(db_session, configured, make_lead(db_session), "vapi") == "live_calls_disabled"
 
 
-@pytest.mark.parametrize("mode", ["fake", "live-test"])
+@pytest.mark.parametrize("mode", ["fake", "vapi"])
 @pytest.mark.parametrize("phone", ["12025550101", "+0202555010", "+1 202 555 0101", ""])
 def test_invalid_e164_blocks(db_session, mode, phone):
     assert blocked_code(db_session, live_settings(), make_lead(db_session, phone=phone), mode) == "invalid_phone"
 
 
-@pytest.mark.parametrize("mode", ["fake", "live-test"])
+@pytest.mark.parametrize("mode", ["fake", "vapi"])
 @pytest.mark.parametrize("override", [
     {"consent_given": False},
     {"consent_captured_at": None},
@@ -92,13 +90,13 @@ def test_missing_consent_blocks(db_session, mode, override):
     assert blocked_code(db_session, live_settings(), lead, mode) == "consent_missing"
 
 
-@pytest.mark.parametrize("mode", ["fake", "live-test"])
+@pytest.mark.parametrize("mode", ["fake", "vapi"])
 def test_opted_out_blocks(db_session, mode):
     lead = make_lead(db_session, opted_out_at=datetime(2026, 11, 2, tzinfo=timezone.utc))
     assert blocked_code(db_session, live_settings(), lead, mode) == "opted_out"
 
 
-@pytest.mark.parametrize("mode", ["fake", "live-test"])
+@pytest.mark.parametrize("mode", ["fake", "vapi"])
 def test_suppressed_phone_blocks(db_session, mode):
     lead = make_lead(db_session)
     db_session.add(SuppressionEntry(id="s1", agency_id=lead.agency_id, phone_e164=HOT, reason="manual"))
@@ -115,15 +113,15 @@ def test_suppression_is_scoped_to_agency(db_session):
 
 
 def test_country_not_allowed_blocks(db_session):
-    assert blocked_code(db_session, live_settings(allowed_call_countries=""), make_lead(db_session), "live-test") == "country_not_allowed"
-    assert blocked_code(db_session, live_settings(allowed_call_countries="FR,MA"), make_lead(db_session), "live-test") == "country_not_allowed"
+    assert blocked_code(db_session, live_settings(allowed_call_countries=""), make_lead(db_session), "vapi") == "country_not_allowed"
+    assert blocked_code(db_session, live_settings(allowed_call_countries="FR,MA"), make_lead(db_session), "vapi") == "country_not_allowed"
 
 
 def test_recipient_allowlist_required_outside_production(db_session):
     lead = make_lead(db_session)
-    assert blocked_code(db_session, live_settings(allowed_call_recipients=""), lead, "live-test") == "recipient_not_allowlisted"
+    assert blocked_code(db_session, live_settings(allowed_call_recipients=""), lead, "vapi") == "recipient_not_allowlisted"
     assert_call_allowed(db_session, live_settings(allowed_call_recipients="", app_env="production"),
-                        lead, provider_mode="live-test")
+                        lead, provider_mode="vapi")
 
 
 def test_country_and_allowlist_do_not_apply_to_fake(db_session):

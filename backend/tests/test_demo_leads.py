@@ -5,7 +5,7 @@ from backend.tests.helpers import DEMO_LEAD, HOT, OPT_OUT, create_demo_lead, sta
 
 
 class ForbiddenProvider:
-    mode = "live-test"
+    mode = "vapi"
 
     def start_qualification_call(self, *args, **kwargs):
         raise AssertionError("Demo leads must never reach a non-fake provider")

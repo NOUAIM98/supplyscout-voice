@@ -28,7 +28,7 @@ def create_call_provider(settings: Settings) -> CallProvider:
             assistant_id=settings.vapi_assistant_id,
             phone_number_id=settings.vapi_phone_number_id,
             base_url=settings.vapi_base_url,
-            timeout=settings.vapi_timeout_seconds,
+            timeout=settings.vapi_request_timeout_seconds,
         )
     raise RuntimeError(f"Unsupported call provider mode: {settings.call_provider_mode}")
 

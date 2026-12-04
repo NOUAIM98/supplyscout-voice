@@ -158,7 +158,7 @@ def test_live_provider_blocked_when_live_disabled_creates_no_calls(db_session):
     calls = []
 
     class Live:
-        mode = "live-test"
+        mode = "vapi"
 
         def start_qualification_call(self, lead, *, knowledge_context=""):
             calls.append(1)
@@ -172,12 +172,12 @@ def test_live_provider_blocked_when_live_disabled_creates_no_calls(db_session):
 
 
 def test_live_provider_blocked_when_live_flag_off_creates_no_calls(db_session, monkeypatch):
-    monkeypatch.setattr(routes.settings, "call_provider_mode", "live-test")
+    monkeypatch.setattr(routes.settings, "call_provider_mode", "vapi")
     monkeypatch.setattr(routes.settings, "live_calls_enabled", False)
     calls = []
 
     class Live:
-        mode = "live-test"
+        mode = "vapi"
 
         def start_qualification_call(self, lead, *, knowledge_context=""):
             calls.append(1)

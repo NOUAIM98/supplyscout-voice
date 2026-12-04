@@ -6,7 +6,8 @@ from backend.app.providers.calls.disclosure import DISCLOSURE_VERSION, TEMPLATES
 
 
 def first(language: str) -> str:
-    return disclosure.first_message(language, first_name="Fictional", listing_ref="DEMO-LISTING-001")
+    return disclosure.first_message(language, first_name="Fictional", listing_ref="DEMO-LISTING-001",
+                                    agency_name="Fictional Agency")
 
 
 @pytest.mark.parametrize("language", ["en", "fr", "ar"])
@@ -17,7 +18,24 @@ def test_disclosure_template_first_turn_matches_per_language(language):
 
 
 def test_disclosure_version_and_languages():
-    assert DISCLOSURE_VERSION == "v1" and set(TEMPLATES) == {"en", "fr", "ar"}
+    assert DISCLOSURE_VERSION == "v2" and set(TEMPLATES) == {"en", "fr", "ar"}
+
+
+# Spec 3.3: every template says it is an AI assistant, who it acts for, that the call is
+# recorded, and that the lead can ask not to be called again.
+OPT_OUT_SENTENCE = {
+    "en": "you can ask us to stop calling you at any time",
+    "fr": "vous pouvez nous demander à tout moment de ne plus vous appeler",
+    "ar": "يمكنك أن تطلب منا التوقف عن الاتصال بك في أي وقت",
+}
+
+
+@pytest.mark.parametrize("language", ["en", "fr", "ar"])
+def test_disclosure_template_names_agency_and_offers_opt_out(language):
+    text = first(language)
+    assert "Fictional Agency" in text and "DEMO-LISTING-001" in text and "Fictional" in text
+    assert disclosure.normalize(OPT_OUT_SENTENCE[language]) in disclosure.normalize(text)
+    assert "{" not in text and "}" not in text
 
 
 def test_disclosure_only_in_later_turn_is_false():

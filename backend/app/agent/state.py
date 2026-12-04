@@ -31,3 +31,5 @@ class LeadAgentState(TypedDict):
     # Set only when a provider webhook resumes the workflow (Phase 2, async calls):
     # the parsed QualificationOutcome, or None/garbage for an unusable report.
     call_result: NotRequired[Any]
+    # Raw Vapi endedReason of the delivered report; audited only if it is a safe slug.
+    ended_reason: NotRequired[str | None]

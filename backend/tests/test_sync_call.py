@@ -79,6 +79,14 @@ def test_sync_call_completes_stuck_lead_once(client, session_factory, monkeypatc
         "status": "duplicate"}
     assert count(session_factory, QualificationResult) == 1
     assert count(session_factory, WebhookReceipt) == 1
+    with session_factory() as session:
+        # Sync hashes the fetched call, not the webhook body: its receipt is marked so the
+        # late webhook is a duplicate rather than a payload conflict.
+        assert session.scalar(select(WebhookReceipt)).status == "sync_processed"
+    from backend.app.db.models import AuditEvent
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(AuditEvent).where(
+            AuditEvent.event_type == "webhook_payload_conflict")) == 0
     # A second sync finds nothing left to do.
     assert sync(client, lead_id).json()["detail"]["reason"] == "no_call_in_progress"
 

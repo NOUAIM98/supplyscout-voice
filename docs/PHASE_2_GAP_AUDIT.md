@@ -60,3 +60,61 @@ Conftest logger re-enable and the live-capture privacy assertion; one receipt pe
 | D-6 | G3: disclosure from the first assistant turn, versioned templates | `75805f0` |
 | D-7 | G6: `POST /leads/{id}/sync-call` | `90fe5b6` |
 | D-9 | Phase 2.1 report uses the required format | — |
+
+## Original spec check (Phase 2 follow-up)
+
+The original spec is now in the repo (`docs/prompts/PHASE_2_CODEX_PROMPT.md`, added in
+`7a81fdf`). The rows above were built from the architecture page because it was missing at
+the time. This section re-checks the actual AC-1 … AC-8 and spec sections 3.3, 3.4, 3.5,
+3.8 and 3.9. It was checked against `7a81fdf` (end of Phase 2.1).
+
+Status key:
+- **met**: already true at `7a81fdf`.
+- **missing → fixed**: absent at `7a81fdf`; this follow-up closes it with the test named.
+- **deviation**: intentionally different from the spec, with the reason given.
+
+### Items called out in the follow-up prompt
+
+| Item | Code (file:line) | Test | Status |
+|---|---|---|---|
+| Demo leads always fake in vapi mode; no test-only forced-live hack (AC-8) | `backend/app/providers/calls/guard.py:52` (`is_demo_lead` → `demo_lead_live_provider`) | `test_call_guard.py::test_demo_lead_never_reaches_live_provider`, `test_vapi_provider.py::test_demo_lead_never_uses_vapi_even_in_vapi_mode`, `::test_demo_lead_blocked_if_handed_a_vapi_provider` | guard **met**. The hack was **missing → fixed**: `live_settings()` forced the invalid mode `"live-test"` with `object.__setattr__`. It now builds a real validated `Settings(call_provider_mode="vapi")` (`backend/tests/test_call_guard.py`), and `git grep "live-test\|object.__setattr__" -- backend` finds nothing |
+| A status-update never regresses a terminal attempt | `backend/app/api/webhooks.py:166` `handle_status_update`, `:237` `_apply_status_update` (record-only; `TERMINAL_ATTEMPT_STATUSES` `:64`, `:249`) | `test_vapi_webhook.py::test_late_status_update_never_regresses_a_terminal_attempt`, `::test_status_update_ended_before_report_does_not_finish_the_call`, `::test_report_and_status_update_in_either_order_give_identical_state`, `::test_status_update_is_recorded_once_and_changes_nothing` | **missing → fixed** (status-update used to be ignored and not stored) |
+| Same call.id, different payload hash → 200 + audit `webhook_payload_conflict`, original unchanged | `backend/app/api/webhooks.py:183` `insert_receipt` (compares `payload_hash` after the unique-key collision; sync receipts `sync_*` `:209`, `:224`) | `test_vapi_webhook.py::test_same_call_id_with_different_body_is_a_conflict`, `test_concurrency_postgres.py::test_concurrent_conflicting_reports_apply_one_and_audit_the_other`, `test_sync_call.py::test_sync_call_completes_stuck_lead_once` (sync → webhook is still `duplicate`) | **missing → fixed** (was `duplicate`, no audit) |
+| Body > 1 MB → 413 | `backend/app/api/webhooks.py:59` `MAX_BODY_BYTES = 1_000_000`; checks `:86` (Content-Length), `:89` (raw) | `test_vapi_webhook.py::test_body_just_over_one_megabyte_is_413_and_one_megabyte_is_accepted`, `::test_oversized_body_is_rejected` | **missing → fixed** (the limit was 2 MiB) |
+| Suite-wide guard failing any non-mocked HTTP request | `backend/tests/conftest.py:58` autouse `network_guard` (patches `httpx.HTTPTransport`/`AsyncHTTPTransport` and non-loopback `socket.connect`) | `test_network_guard.py::test_network_guard_blocks_real_httpx_request`, `::test_network_guard_blocks_external_socket`, `::test_network_guard_blocks_unmocked_vapi_provider`, `::test_mock_transport_still_works` | **missing → fixed** (the guard was opt-in `no_network`) |
+| Runtime endpoint exposes only mode + live flag | `backend/app/api/routes.py:45` `get_runtime` | `test_lead_api.py::test_runtime_endpoint_is_safe` (fake mode), `test_spec_followup.py::test_runtime_endpoint_in_vapi_mode_exposes_only_mode_and_flag` | code **met**; the vapi-mode test was **missing → fixed** |
+| `backend/poc/vapi_smoke_call.py` refuses without the exact `CALL <last 4>` and makes no HTTP request (3.9) | `backend/poc/vapi_smoke_call.py:32` `refusal`, `:56` `main`, `:70` exact confirmation | `test_vapi_smoke_call.py::test_smoke_refuses_before_prompt` (5 cases), `::test_smoke_refuses_without_exact_confirmation` (7 cases), `::test_smoke_refusal_makes_no_http_request`, `::test_smoke_unknown_agency_refuses_without_dispatch`, `::test_smoke_confirmed_dispatches_through_guard_with_mocked_vapi` (MockTransport only) | **missing → fixed** (the script did not exist; never run against Vapi) |
+
+### AC-1 … AC-8
+
+| AC | Requirement (summary) | Code (file:line) | Test | Status |
+|---|---|---|---|---|
+| AC-1 | Vapi settings, fail-closed startup, defaults off | `backend/app/config.py`, `backend/app/providers/calls/factory.py` | `test_vapi_provider.py::test_vapi_settings_default_off`, `::test_factory_refuses_vapi_without_required_setting`, `::test_factory_refuses_blank_secret_and_plain_http` | met |
+| AC-1 | Setting name `vapi_request_timeout_seconds` | `backend/app/config.py:55` (was `vapi_timeout_seconds`; `.env.example` updated) | `test_spec_followup.py::test_vapi_request_timeout_setting_name` | missing → fixed |
+| AC-1 | `TEST_DATABASE_URL` read from `backend/.env` via the settings source, not the OS env | `backend/app/config.py:33`, `backend/tests/postgres.py:24` | `test_spec_followup.py::test_test_database_url_is_read_from_the_env_file_not_the_os_env` | code met; test missing → fixed |
+| AC-2 | MockTransport only; request URL, headers, body; no email or consent data | `backend/app/providers/calls/vapi.py` `call_request` | `test_vapi_provider.py::test_call_request_shape_and_pending_result` | met |
+| AC-2 | `provider_call_id` persisted before return | `backend/app/agent/nodes.py:118`; lead lock `backend/app/api/routes.py:102` | `test_concurrency_postgres.py::test_concurrent_dispatch_and_webhook_apply_once` | met |
+| AC-2 | 4xx / 5xx / missing id → failed, audit `call_dispatch_failed {"reason": code}` | `backend/app/providers/calls/vapi.py:49` `VapiError.code`, `:61`; `backend/app/agent/nodes.py:29`, `:115` | `test_vapi_provider.py::test_vapi_rejection_audits_reason_code_only`, `::test_vapi_unreachable_audits_not_sent` | missing → fixed (the audit had no reason) |
+| AC-2 | Timeout → failed | `backend/app/agent/nodes.py` `DispatchOutcomeUnknown` branch | `test_vapi_provider.py::test_vapi_timeout_is_dispatch_unknown_not_failed` | **deviation**: Phase 2.1 G5 keeps a read timeout as `dispatch_unknown`, because the call may exist. A pre-send connect error is `failed` / `not_sent` |
+| AC-2 | A second start-qualification makes zero HTTP calls | `backend/app/api/routes.py:102` lead lock + idempotency key | `test_spec_followup.py::test_second_start_qualification_makes_zero_http_requests` | met; test missing → fixed |
+| AC-2 | Transport guard on any non-mocked request | `backend/tests/conftest.py:58` | see above | missing → fixed |
+| AC-3 | Disclosure computed from the first assistant turn | `backend/app/providers/calls/disclosure.py:97` | `test_disclosure.py::*` | met |
+| AC-3 / 3.3 | Templates name `{agency_name}` and say the lead can ask not to be called | `backend/app/providers/calls/disclosure.py:17` (v2), `:34`; `backend/app/providers/calls/vapi.py:169`, `:181` | `test_disclosure.py::test_disclosure_template_names_agency_and_offers_opt_out`, `test_vapi_provider.py::test_call_request_shape_and_pending_result` | missing → fixed (v1 → v2; v1 was never used on a real call) |
+| AC-3 | File `backend/app/voice/disclosures.py` | `backend/app/providers/calls/disclosure.py` | — | deviation (path only) |
+| AC-4 | Fixtures: hot, warm, cold, opt-out, wrong number, no-answer, null result, unknown enum, unknown endedReason | `backend/tests/fixtures/vapi/` | `test_vapi_fixtures.py::*` | missing → fixed (warm, cold, wrong number, null result, unknown enum and unknown endedReason added; generated from the fake scenarios) |
+| AC-4 | Scores equal the Phase 1 fake-provider scores | — | `test_vapi_fixtures.py::test_vapi_fixture_scores_equal_fake_provider` (warm 60, cold 0, no-answer, opt-out, wrong number), `::test_vapi_hot_fixture_scores_equal_fake_provider` (100 hot) | missing → fixed |
+| AC-4 | Unknown endedReason → failed; raw value in the audit only if it matches `^[a-z0-9.-]{1,80}$` | `backend/app/agent/nodes.py:27`, `:143` | `test_vapi_webhook.py::test_unknown_ended_reason_fails_and_audits_only_safe_slugs`, `::test_missing_ended_reason_fails_with_empty_payload` | missing → fixed |
+| AC-4 / 3.4 | Out-of-enum or wrong type → unknown/None per field | `backend/app/providers/calls/vapi.py:219` `_outcome` | — | **missing → objective 2** (the whole result was rejected as `call_result_invalid`) |
+| AC-4 | File `vapi_mapping.py` | `backend/app/providers/calls/vapi.py` | — | deviation (name only) |
+| AC-5 | Duplicate identical report → one receipt, result, viewing, suppression | `backend/app/api/webhooks.py:183` | `test_vapi_webhook.py::test_replay_is_a_noop`, `test_spec_followup.py::test_duplicate_opt_out_report_creates_one_suppression` | met; opt-out test missing → fixed |
+| AC-5 | Same id, different body → `webhook_payload_conflict` | see above | see above | missing → fixed |
+| AC-5 | status-update ordering and no regression; dedup key `f"{call.id}:status-update:{status}"` | see above | see above | missing → fixed |
+| AC-5 | Postgres: audit sequences contiguous, no duplicates | `backend/app/db/repositories.py:99` under the lead lock | `test_concurrency_postgres.py::_assert_audit_contiguous`, used in all three Postgres tests | missing → fixed |
+| AC-5 / 3.5 | > 1 MB → 413 | see above | see above | missing → fixed |
+| AC-6 | Reconciliation; a webhook after sync is a duplicate no-op | `backend/app/api/routes.py:150` (`source="sync"`) | `test_sync_call.py::*` | met (now also asserts no conflict audit) |
+| AC-7 | Round trip; the artifact endpoint returns transcript and recording URL; activity has neither | `backend/app/api/routes.py` call-artifact route | `test_vapi_webhook.py::test_call_artifact_stored_with_result`, `::test_transcript_and_phone_never_logged_audited_or_stored` | met for the transcript; recording-URL check missing → fixed |
+| AC-7 | `recording_url` column type Text | `call_artifacts.recording_url` String(500) | `::test_call_artifact_drops_signed_or_plain_http_recording_url` | deviation: URLs over 500 characters are dropped, never truncated |
+| AC-8 | Guard tests in vapi mode; no forced-live hack; demo leads always fake | see above | see above | hack missing → fixed; guard met |
+| 3.8 | Runtime adds only `call_provider_mode`, `live_calls_enabled` | `backend/app/api/routes.py:45` | see above | met |
+| 3.9 | Smoke script | `backend/poc/vapi_smoke_call.py` | see above | missing → fixed |
+| — | `docs/PHASE_2_NOTES.md` deliverable | — | — | not an AC; its content lives in `README.md`, `docs/VAPI_ASSISTANT.md` and this file |

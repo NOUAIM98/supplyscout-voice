@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     # Must exceed Vapi's total retry delay: retries reuse the original timestamp.
     vapi_webhook_max_skew_seconds: int = Field(default=900, gt=0)
     vapi_base_url: str = "https://api.vapi.ai"
-    vapi_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    vapi_request_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
 
     @field_validator("allowed_call_recipients", mode="before")
     @classmethod

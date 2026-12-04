@@ -146,7 +146,8 @@ def sync_call(lead_id: str, agency_id: str | None = None, session: Session = Dep
     if call.get("status") != "ended":
         _conflict("call_not_ended", "The call has not ended yet")
     raw = json.dumps(call, sort_keys=True, default=str).encode()
-    status_ = handle_end_of_call(session, report_from_call(call), hashlib.sha256(raw).hexdigest())
+    status_ = handle_end_of_call(
+        session, report_from_call(call), hashlib.sha256(raw).hexdigest(), source="sync")
     session.flush()
     return {"status": status_, "workflow": _workflow_state(session, lead)}
 

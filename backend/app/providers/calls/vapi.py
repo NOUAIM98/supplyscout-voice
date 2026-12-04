@@ -18,7 +18,9 @@ from urllib.parse import quote
 import httpx
 from pydantic import ValidationError
 
-from ...db.models import Lead
+from sqlalchemy.orm import object_session
+
+from ...db.models import Agency, Lead
 from . import disclosure
 from .base import DispatchOutcomeUnknown, QualificationOutcome
 from .vapi_schema import QualificationExtraction
@@ -45,7 +47,19 @@ _NOT_SENT = (
 
 
 class VapiError(RuntimeError):
-    """Vapi refused or returned an unusable response. Message never echoes payloads."""
+    """Vapi refused or returned an unusable response. Message never echoes payloads.
+
+    ``code`` is a short fixed reason safe for the audit trail: ``not_sent``, ``http_4xx``,
+    ``http_5xx``, ``invalid_response`` or ``missing_id``.
+    """
+
+    def __init__(self, message: str, code: str = "error") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _http_code(status: int) -> str:
+    return "http_5xx" if status >= 500 else "http_4xx"
 
 
 class InvalidCallReport(ValueError):
@@ -100,20 +114,21 @@ class VapiCallProvider:
             )
         except _NOT_SENT:
             # Failed before the request left this process: no call can exist.
-            raise VapiError("Could not reach Vapi") from None
+            raise VapiError("Could not reach Vapi", "not_sent") from None
         except httpx.TransportError:
             # Sent, but no usable answer (read timeout, dropped connection): a real call
             # may exist. Caller marks the attempt dispatch_unknown instead of failed.
             raise DispatchOutcomeUnknown("Vapi call creation outcome unknown") from None
         if response.status_code not in (200, 201):
-            raise VapiError(f"Vapi call creation failed with HTTP {response.status_code}")
+            raise VapiError(f"Vapi call creation failed with HTTP {response.status_code}",
+                            _http_code(response.status_code))
         try:
             body = response.json()
         except ValueError:
-            raise VapiError("Vapi call creation returned a non-JSON body") from None
+            raise VapiError("Vapi call creation returned a non-JSON body", "invalid_response") from None
         call_id = body.get("id") if isinstance(body, dict) else None
         if not isinstance(call_id, str) or not call_id.strip():
-            raise VapiError("Vapi call creation returned no call id")
+            raise VapiError("Vapi call creation returned no call id", "missing_id")
         return QualificationOutcome(call_status=PENDING_STATUS, provider_call_id=call_id)
 
     def get_call(self, call_id: str) -> dict:
@@ -124,19 +139,21 @@ class VapiCallProvider:
                 headers={"Authorization": f"Bearer {self._api_key}"},
             )
         except httpx.TransportError:
-            raise VapiError("Could not fetch the Vapi call") from None
+            raise VapiError("Could not fetch the Vapi call", "not_sent") from None
         if response.status_code != 200:
-            raise VapiError(f"Vapi call fetch failed with HTTP {response.status_code}")
+            raise VapiError(f"Vapi call fetch failed with HTTP {response.status_code}",
+                            _http_code(response.status_code))
         try:
             body = response.json()
         except ValueError:
-            raise VapiError("Vapi call fetch returned a non-JSON body") from None
+            raise VapiError("Vapi call fetch returned a non-JSON body", "invalid_response") from None
         if not isinstance(body, dict) or body.get("id") != call_id:
-            raise VapiError("Vapi call fetch returned a different call")
+            raise VapiError("Vapi call fetch returned a different call", "invalid_response")
         return body
 
     def call_request(self, lead: Lead, *, knowledge_context: str = "") -> dict:
         first_name = (lead.full_name or "").strip().split(" ")[0]
+        agency_name = _agency_name(lead)
         return {
             "assistantId": self._assistant_id,
             "phoneNumberId": self._phone_number_id,
@@ -145,10 +162,11 @@ class VapiCallProvider:
                 # Versioned disclosure line; checked word for word after the call.
                 "firstMessage": disclosure.first_message(
                     lead.preferred_language, first_name=first_name,
-                    listing_ref=lead.source_ref or "",
+                    listing_ref=lead.source_ref or "", agency_name=agency_name,
                 ),
                 "variableValues": {
                     "lead_first_name": first_name,
+                    "agency_name": agency_name,
                     "preferred_language": lead.preferred_language,
                     "listing_ref": lead.source_ref or "",
                     "listing_price_min": _plain(lead.listing_price_min),
@@ -158,6 +176,12 @@ class VapiCallProvider:
                 },
             },
         }
+
+
+def _agency_name(lead: Lead) -> str:
+    session = object_session(lead)
+    agency = session.get(Agency, lead.agency_id) if session is not None else None
+    return agency.name if agency is not None else ""
 
 
 def parse_end_of_call_report(payload: object, *, structured_output_id: str) -> EndOfCallReport:

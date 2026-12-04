@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import asdict, dataclass
 from uuid import uuid4
 
@@ -22,6 +23,11 @@ STRUCTURED_OUTPUT_MISSING = "structured_output_missing"
 
 
 logger = logging.getLogger(__name__)
+# A raw Vapi endedReason reaches the audit payload only if it matches this (spec AC-4).
+SAFE_ENDED_REASON = re.compile(r"[a-z0-9.-]{1,80}")
+# Fixed VapiError codes; anything else is recorded as "error".
+DISPATCH_FAILURE_CODES = frozenset(
+    {"not_sent", "http_4xx", "http_5xx", "invalid_response", "missing_id"})
 
 RESULT_FIELDS = (
     "reached", "ai_disclosure_delivered", "recording_notice_delivered", "opt_out_requested",
@@ -104,7 +110,10 @@ class LeadNodes:
                 "Qualification dispatch failed lead_id=%s exception_type=%s",
                 lead.id, type(exc).__name__,
             )
-            return self._fail(lead, attempt, "call_dispatch_failed")
+            # Only a fixed reason code reaches the audit trail, never exception text.
+            reason = getattr(exc, "code", None)
+            reason = reason if reason in DISPATCH_FAILURE_CODES else "error"
+            return self._fail(lead, attempt, "call_dispatch_failed", {"reason": reason})
         if outcome_is_valid(outcome):
             attempt.provider_call_id = outcome.provider_call_id
         return self._apply_outcome(lead, attempt, outcome)
@@ -129,6 +138,10 @@ class LeadNodes:
         if outcome_is_valid(outcome) and outcome.call_status not in CALL_STATUSES:
             # A webhook never carries a pending status; refuse rather than loop.
             return {**self._fail(lead, attempt, "call_result_invalid"), "call_result": None}
+        if outcome_is_valid(outcome) and outcome.call_status == "failed":
+            ended = state.get("ended_reason")
+            payload = {"ended_reason": ended} if isinstance(ended, str) and SAFE_ENDED_REASON.fullmatch(ended) else {}
+            return {**self._fail(lead, attempt, "call_failed", payload), "call_result": None}
         return {**self._apply_outcome(lead, attempt, outcome), "call_result": None}
 
     def _apply_outcome(self, lead: Lead, attempt: CallAttempt, outcome: object) -> dict:
@@ -198,10 +211,10 @@ class LeadNodes:
         self.audit.record(lead.id, "workflow_completed")
         return {"workflow_status": "completed"}
 
-    def _fail(self, lead: Lead, attempt: CallAttempt, event: str) -> dict:
+    def _fail(self, lead: Lead, attempt: CallAttempt, event: str, payload: dict | None = None) -> dict:
         attempt.status = "failed"
         lead.status = "call_failed"
-        self.audit.record(lead.id, event)
+        self.audit.record(lead.id, event, payload)
         return {"workflow_status": "call_failed", "outcome": None,
                 "errors": ["Qualification call failed."]}
 

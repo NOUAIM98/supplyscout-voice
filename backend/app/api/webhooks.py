@@ -6,14 +6,21 @@ Order of checks, each failing closed:
    over the raw bytes before any JSON parsing, and ``x-timestamp`` must be within
    ``VAPI_WEBHOOK_MAX_SKEW_SECONDS`` of now (401 otherwise). Nothing is stored before
    this passes.
-2. Only ``end-of-call-report`` messages are acted on; other Vapi events get 200 and
-   are not stored.
-3. One WebhookReceipt per (provider, call id + event type), enforced by a unique
-   constraint: a replay or a concurrent duplicate gets 200 and does nothing.
+2. ``end-of-call-report`` and ``status-update`` are acted on; other Vapi events get 200
+   and are not stored.
+3. One WebhookReceipt per event, enforced by a unique constraint on
+   ``f"{call.id}:end-of-call-report"`` or ``f"{call.id}:status-update:{status}"``. A replay
+   with the same body hash gets 200 ``duplicate``; the same event id with a different
+   hash gets 200 ``conflict`` plus audit ``webhook_payload_conflict`` (field-free), and
+   the original data is left unchanged.
 4. The call id must match a CallAttempt; otherwise the receipt is kept as
    ``unmatched`` and nothing else changes.
 5. The lead row is locked and must still be ``call_in_progress`` with its attempt
-   ``in_progress``; otherwise the receipt is ``ignored``.
+   ``in_progress``; otherwise the receipt is ``ignored``. A status-update never changes the
+   attempt or lead at all: it is stored (``recorded``, or ``ignored`` once the attempt is
+   terminal) so only the end-of-call report finishes the call, whatever order they arrive in.
+
+Bodies over 1 MB (1,000,000 bytes) are rejected with 413 before anything is parsed.
 
 The raw body (it carries the transcript and phone number) is never logged, stored
 or put in the audit trail: only its SHA-256 is kept on the receipt.
@@ -49,8 +56,13 @@ from ..providers.calls.vapi import InvalidCallReport, parse_end_of_call_report
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_BODY_BYTES = 1_000_000
 END_OF_CALL = "end-of-call-report"
+STATUS_UPDATE = "status-update"
+VAPI_CALL_STATUSES = frozenset(
+    {"scheduled", "queued", "ringing", "in-progress", "forwarding", "ended"})
+TERMINAL_ATTEMPT_STATUSES = frozenset({"completed", "no_answer", "failed"})
+SYNC_PREFIX = "sync_"
 
 
 class _NoDispatch:
@@ -120,42 +132,123 @@ def _process(session: Session, raw: bytes) -> dict[str, str]:
     message = payload.get("message") if isinstance(payload, dict) else None
     if not isinstance(message, dict):
         raise HTTPException(status_code=400, detail="Webhook body has no message")
+    payload_hash = hashlib.sha256(raw).hexdigest()
+    if message.get("type") == STATUS_UPDATE:
+        return {"status": handle_status_update(session, message, payload_hash)}
     if message.get("type") != END_OF_CALL:
         return {"status": "ignored"}
     try:
-        status = handle_end_of_call(session, payload, hashlib.sha256(raw).hexdigest())
+        status = handle_end_of_call(session, payload, payload_hash)
     except InvalidCallReport:
         raise HTTPException(status_code=400, detail="End-of-call report has no call id") from None
     return {"status": status}
 
 
-def handle_end_of_call(session: Session, payload: dict, payload_hash: str) -> str:
+def handle_end_of_call(
+    session: Session, payload: dict, payload_hash: str, *, source: str = "webhook"
+) -> str:
     """Shared by the webhook and POST /leads/{id}/sync-call: one dedup key per call
     (``f"{call.id}:end-of-call-report"``), so whichever path comes second is a no-op.
     Must be the caller's first write in ``session``. Raises InvalidCallReport (no id)."""
     report = parse_end_of_call_report(
         payload, structured_output_id=settings.vapi_structured_output_id or "")
+    receipt = insert_receipt(
+        session, f"{report.provider_call_id}:{END_OF_CALL}", report.provider_call_id,
+        payload_hash, source=source,
+    )
+    if isinstance(receipt, str):
+        return receipt
+    status = _apply(session, report)
+    _finish(session, receipt, status, source)
+    return status
+
+
+def handle_status_update(session: Session, message: dict, payload_hash: str) -> str:
+    call = message.get("call")
+    call_id = call.get("id") if isinstance(call, dict) else None
+    status = message.get("status")
+    if not isinstance(call_id, str) or not call_id.strip():
+        raise HTTPException(status_code=400, detail="Status update has no call id")
+    if status not in VAPI_CALL_STATUSES:
+        return "ignored"
+    receipt = insert_receipt(
+        session, f"{call_id}:{STATUS_UPDATE}:{status}", call_id, payload_hash)
+    if isinstance(receipt, str):
+        return receipt
+    result = _apply_status_update(session, call_id, status)
+    _finish(session, receipt, result, "webhook")
+    return result
+
+
+def insert_receipt(
+    session: Session, event_id: str, call_id: str, payload_hash: str, *, source: str = "webhook"
+) -> WebhookReceipt | str:
+    """Insert the receipt (the request's first write) or explain why not.
+
+    Returns ``"duplicate"`` for the same event with the same body hash (or when either
+    side came from sync-call, whose hash is of the fetched call, not the raw body), and
+    ``"conflict"`` for the same event with a different body: audited, never applied.
+    """
+    event_id, call_id = event_id[:150], call_id[:100]
     receipt = WebhookReceipt(
-        id=str(uuid4()), provider="vapi",
-        provider_event_id=f"{report.provider_call_id}:{END_OF_CALL}"[:150],
-        provider_call_id=report.provider_call_id[:100],
-        payload_hash=payload_hash, status="received",
+        id=str(uuid4()), provider="vapi", provider_event_id=event_id,
+        provider_call_id=call_id, payload_hash=payload_hash, status="received",
     )
     session.add(receipt)
     try:
-        # The receipt is this request's first write, so a duplicate (replay, or a
-        # concurrent delivery that committed first) can roll the whole session back.
+        # A duplicate (replay, or a concurrent delivery that committed first) can roll
+        # the whole session back because nothing else was written yet.
         session.flush()
+        return receipt
     except IntegrityError:
         session.rollback()
+    existing = session.scalar(select(WebhookReceipt).where(
+        WebhookReceipt.provider == "vapi", WebhookReceipt.provider_event_id == event_id))
+    if (
+        existing is None or existing.payload_hash == payload_hash or source != "webhook"
+        or existing.status.startswith(SYNC_PREFIX)
+    ):
         logger.info("Vapi webhook duplicate ignored")
         return "duplicate"
+    attempt = CallAttemptRepository(session).for_provider_call(call_id)
+    if attempt is not None:
+        _lock_lead(session, attempt.lead_id)
+        AuditRepository(session).record(
+            attempt.lead_id, "webhook_payload_conflict", {"event": event_id.split(":", 1)[1]})
+        session.flush()
+    logger.warning("Vapi webhook payload conflict: same event, different body; not applied")
+    return "conflict"
 
-    receipt.status = _apply(session, report)
+
+def _finish(session: Session, receipt: WebhookReceipt, status: str, source: str) -> None:
+    receipt.status = f"{SYNC_PREFIX}{status}" if source != "webhook" else status
     receipt.processed_at = utc_now()
     session.flush()
-    logger.info("Vapi webhook handled status=%s", receipt.status)
-    return receipt.status
+    logger.info("Vapi webhook handled status=%s", status)
+
+
+def _lock_lead(session: Session, lead_id: str) -> Lead | None:
+    return session.scalar(
+        select(Lead).where(Lead.id == lead_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+
+def _apply_status_update(session: Session, call_id: str, status: str) -> str:
+    """Record-only: a status-update never changes the attempt or the lead, so the final
+    state is the same whether it arrives before or after the end-of-call report, and a
+    late ``in-progress`` can never regress a finished attempt."""
+    attempt = CallAttemptRepository(session).for_provider_call(call_id)
+    if attempt is None:
+        return "unmatched"
+    lead = _lock_lead(session, attempt.lead_id)
+    attempt = session.scalar(
+        select(CallAttempt).where(CallAttempt.id == attempt.id)
+        .execution_options(populate_existing=True)
+    )
+    if lead is None or is_demo_lead(session, lead) or attempt.status in TERMINAL_ATTEMPT_STATUSES:
+        return "ignored"
+    return "recorded"
 
 
 ATTACH_WINDOW = timedelta(minutes=30)
@@ -211,10 +304,7 @@ def _apply(session: Session, report) -> str:
         attempt = _attach_dispatch_unknown(session, report)
     if attempt is None:
         return "unmatched"
-    lead = session.scalar(
-        select(Lead).where(Lead.id == attempt.lead_id).with_for_update()
-        .execution_options(populate_existing=True)
-    )
+    lead = _lock_lead(session, attempt.lead_id)
     attempt = session.scalar(
         select(CallAttempt).where(CallAttempt.id == attempt.id)
         .execution_options(populate_existing=True)
@@ -233,7 +323,7 @@ def _apply(session: Session, report) -> str:
         # Only the transcript decides; the structured output cannot report these.
         call_result.ai_disclosure_delivered, call_result.recording_notice_delivered = (
             disclosure.detect(report.messages, lead.preferred_language))
-    agent.run(LeadAgent.resume_state(lead.id, call_result))
+    agent.run(LeadAgent.resume_state(lead.id, call_result, report.ended_reason))
     # Same transaction as the result: both commit or neither does.
     CallArtifactRepository(session).add(CallArtifact(
         id=str(uuid4()), call_attempt_id=attempt.id, ended_reason=report.ended_reason,
