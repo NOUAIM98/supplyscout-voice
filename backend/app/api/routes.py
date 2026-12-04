@@ -1,4 +1,7 @@
+import hashlib
+import json
 from collections import defaultdict, deque
+from datetime import timedelta, timezone
 from threading import Lock
 from time import monotonic
 from uuid import uuid4
@@ -8,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..agent.graph import LeadAgent
-from ..agent.nodes import AgentDependencies
+from ..agent.nodes import AgentDependencies, idempotency_key
 from ..agent.state import LeadAgentState
 from ..config import settings
 from ..db.base import utc_now
@@ -20,6 +23,8 @@ from ..db.session import get_db
 from ..providers.calls.factory import create_call_provider
 from ..providers.calls.fake import FakeCallProvider
 from ..providers.calls.guard import is_demo_lead, mask_phone
+from ..providers.calls.vapi import VapiError, report_from_call
+from .webhooks import handle_end_of_call
 from ..schemas.leads import DemoLeadCreate, LeadCreate, LeadRead, QualificationRead, ViewingRead
 
 
@@ -108,6 +113,46 @@ def start_qualification(
         raise HTTPException(status_code=503, detail="RAG configuration is not ready") from None
     session.flush()
     return {**_workflow_state(session, lead), "errors": result.get("errors", [])}
+
+
+SYNC_MIN_AGE = timedelta(minutes=15)
+SYNCABLE_ATTEMPT_STATUSES = frozenset({"queued", "in_progress", "dispatch_unknown"})
+
+
+@router.post("/api/v1/leads/{lead_id}/sync-call")
+def sync_call(lead_id: str, agency_id: str | None = None, session: Session = Depends(get_db)) -> dict:
+    """Reconcile a call whose end-of-call report never arrived (Vapi sends it once by
+    default). Same processing and dedup key as the webhook; a later webhook is a no-op."""
+    lead = _get_lead(session, lead_id, agency_id)
+    if settings.call_provider_mode != "vapi" or not hasattr(provider, "get_call") or (
+        is_demo_lead(session, lead)
+    ):
+        _conflict("fake_mode", "Call sync is only available for Vapi calls")
+    attempt = CallAttemptRepository(session).for_operation(idempotency_key(lead.id))
+    if attempt is None or attempt.status not in SYNCABLE_ATTEMPT_STATUSES:
+        _conflict("no_call_in_progress", "No call is waiting for a result")
+    if not attempt.provider_call_id:
+        # The create-call outcome is unknown and Vapi never told us an id: nothing to
+        # fetch. Resolving these needs the Phase 3 sweep (list calls by number and time).
+        _conflict("dispatch_unknown_without_call_id", "The call id is unknown; Phase 3 sweep")
+    created = attempt.created_at if attempt.created_at.tzinfo else attempt.created_at.replace(
+        tzinfo=timezone.utc)
+    if utc_now() - created < SYNC_MIN_AGE:
+        _conflict("too_early", "Wait 15 minutes after dispatch before syncing")
+    try:
+        call = provider.get_call(attempt.provider_call_id)
+    except VapiError:
+        raise HTTPException(status_code=502, detail="Could not fetch the call from Vapi") from None
+    if call.get("status") != "ended":
+        _conflict("call_not_ended", "The call has not ended yet")
+    raw = json.dumps(call, sort_keys=True, default=str).encode()
+    status_ = handle_end_of_call(session, report_from_call(call), hashlib.sha256(raw).hexdigest())
+    session.flush()
+    return {"status": status_, "workflow": _workflow_state(session, lead)}
+
+
+def _conflict(reason: str, message: str) -> None:
+    raise HTTPException(status_code=409, detail={"reason": reason, "message": message})
 
 
 @router.get("/api/v1/leads/{lead_id}/workflow")

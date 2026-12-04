@@ -123,16 +123,23 @@ def _process(session: Session, raw: bytes) -> dict[str, str]:
     if message.get("type") != END_OF_CALL:
         return {"status": "ignored"}
     try:
-        report = parse_end_of_call_report(
-            payload, structured_output_id=settings.vapi_structured_output_id or "")
+        status = handle_end_of_call(session, payload, hashlib.sha256(raw).hexdigest())
     except InvalidCallReport:
         raise HTTPException(status_code=400, detail="End-of-call report has no call id") from None
+    return {"status": status}
 
+
+def handle_end_of_call(session: Session, payload: dict, payload_hash: str) -> str:
+    """Shared by the webhook and POST /leads/{id}/sync-call: one dedup key per call
+    (``f"{call.id}:end-of-call-report"``), so whichever path comes second is a no-op.
+    Must be the caller's first write in ``session``. Raises InvalidCallReport (no id)."""
+    report = parse_end_of_call_report(
+        payload, structured_output_id=settings.vapi_structured_output_id or "")
     receipt = WebhookReceipt(
         id=str(uuid4()), provider="vapi",
         provider_event_id=f"{report.provider_call_id}:{END_OF_CALL}"[:150],
         provider_call_id=report.provider_call_id[:100],
-        payload_hash=hashlib.sha256(raw).hexdigest(), status="received",
+        payload_hash=payload_hash, status="received",
     )
     session.add(receipt)
     try:
@@ -142,13 +149,13 @@ def _process(session: Session, raw: bytes) -> dict[str, str]:
     except IntegrityError:
         session.rollback()
         logger.info("Vapi webhook duplicate ignored")
-        return {"status": "duplicate"}
+        return "duplicate"
 
     receipt.status = _apply(session, report)
     receipt.processed_at = utc_now()
     session.flush()
     logger.info("Vapi webhook handled status=%s", receipt.status)
-    return {"status": receipt.status}
+    return receipt.status
 
 
 ATTACH_WINDOW = timedelta(minutes=30)

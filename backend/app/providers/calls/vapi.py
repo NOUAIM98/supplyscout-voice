@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 
+from urllib.parse import quote
+
 import httpx
 from pydantic import ValidationError
 
@@ -114,6 +116,25 @@ class VapiCallProvider:
             raise VapiError("Vapi call creation returned no call id")
         return QualificationOutcome(call_status=PENDING_STATUS, provider_call_id=call_id)
 
+    def get_call(self, call_id: str) -> dict:
+        """``GET /call/{id}`` for reconciliation. Raises VapiError on any failure."""
+        try:
+            response = self._client.get(
+                f"{self._base_url}/call/{quote(call_id, safe='')}",
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+        except httpx.TransportError:
+            raise VapiError("Could not fetch the Vapi call") from None
+        if response.status_code != 200:
+            raise VapiError(f"Vapi call fetch failed with HTTP {response.status_code}")
+        try:
+            body = response.json()
+        except ValueError:
+            raise VapiError("Vapi call fetch returned a non-JSON body") from None
+        if not isinstance(body, dict) or body.get("id") != call_id:
+            raise VapiError("Vapi call fetch returned a different call")
+        return body
+
     def call_request(self, lead: Lead, *, knowledge_context: str = "") -> dict:
         first_name = (lead.full_name or "").strip().split(" ")[0]
         return {
@@ -195,6 +216,20 @@ def _outcome(
         amount = getattr(data, name)
         values[name] = None if amount is None else Decimal(str(amount))
     return QualificationOutcome(call_status="completed", provider_call_id=call_id, **values), None
+
+
+def report_from_call(call: dict) -> dict:
+    """Wrap a ``GET /call/{id}`` Call object in the end-of-call-report shape, so sync-call
+    goes through exactly the same parser as the webhook."""
+    return {"message": {
+        "type": "end-of-call-report",
+        "endedReason": call.get("endedReason"),
+        "startedAt": call.get("startedAt"),
+        "endedAt": call.get("endedAt"),
+        "cost": call.get("cost"),
+        "call": call,
+        "artifact": call.get("artifact") if isinstance(call.get("artifact"), dict) else {},
+    }}
 
 
 def _text(value: object, limit: int) -> str | None:
