@@ -17,6 +17,11 @@ PURPOSES = frozenset({"live", "invest", "unknown"})
 LANGUAGES = frozenset({"en", "fr", "ar"})
 
 
+class DispatchOutcomeUnknown(RuntimeError):
+    """The create-call request may have reached the provider (e.g. read timeout), so a
+    real call may exist. Never retried blindly; resolved by the webhook or sync-call."""
+
+
 @dataclass
 class QualificationOutcome:
     """Provider-neutral call outcome. Every field defaults to unknown, never a guess."""

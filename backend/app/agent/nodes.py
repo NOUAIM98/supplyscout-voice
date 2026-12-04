@@ -11,7 +11,8 @@ from ..db.repositories import AuditRepository, CallAttemptRepository, LeadReposi
 from ..db.repositories import QualificationRepository, SuppressionRepository, ViewingRepository
 from ..domain.scoring import score_lead
 from ..knowledge.service import build_retriever, compose_call_context, load_context
-from ..providers.calls.base import CALL_STATUSES, CallProvider, outcome_is_valid
+from ..providers.calls.base import CALL_STATUSES, CallProvider, DispatchOutcomeUnknown
+from ..providers.calls.base import outcome_is_valid
 from ..providers.calls.guard import LiveCallBlocked, assert_call_allowed
 from .state import LeadAgentState
 
@@ -89,6 +90,14 @@ class LeadNodes:
             outcome = self.dependencies.provider.start_qualification_call(
                 lead, knowledge_context=context
             )
+        except DispatchOutcomeUnknown:
+            # A real call may exist: keep the lead in progress so its report can still be
+            # matched (webhooks.py attaches it) instead of discarding it as failed.
+            attempt.status = "dispatch_unknown"
+            self.audit.record(lead.id, "call_dispatch_unknown")
+            logger.warning("Qualification dispatch outcome unknown lead_id=%s", lead.id)
+            return {"workflow_status": "call_in_progress", "outcome": None,
+                    "knowledge_chunk_ids": lead.knowledge_chunk_ids}
         except Exception as exc:
             # Exception text may echo call payloads; log the type only.
             logger.error(

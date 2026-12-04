@@ -23,6 +23,7 @@ import hmac
 import json
 import logging
 import time
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -36,7 +37,7 @@ from ..agent.nodes import STRUCTURED_OUTPUT_MISSING, AgentDependencies
 from ..config import settings
 from ..db.base import utc_now
 from ..db.models import CallArtifact, CallAttempt, Lead, WebhookReceipt
-from ..db.repositories import CallArtifactRepository, CallAttemptRepository
+from ..db.repositories import AuditRepository, CallArtifactRepository, CallAttemptRepository
 from ..db.session import get_db
 from ..providers.calls import disclosure
 from ..providers.calls.base import QualificationOutcome
@@ -150,6 +151,44 @@ def _process(session: Session, raw: bytes) -> dict[str, str]:
     return {"status": receipt.status}
 
 
+ATTACH_WINDOW = timedelta(minutes=30)
+
+
+def _attach_dispatch_unknown(session: Session, report) -> CallAttempt | None:
+    """Give an unknown call id to the one attempt whose create-call outcome was unknown.
+
+    Runs after the rows of every lead with this number are locked (see ``_apply``).
+    Exactly one candidate is required: same customer number, our phone number id, no
+    provider call id yet, created within ATTACH_WINDOW. Zero or several → no attach.
+    """
+    if not report.customer_number or not settings.vapi_phone_number_id:
+        return None
+    if report.phone_number_id != settings.vapi_phone_number_id:
+        return None
+    cutoff = utc_now() - ATTACH_WINDOW
+    candidates = [
+        attempt for attempt in session.scalars(
+            select(CallAttempt).join(Lead, Lead.id == CallAttempt.lead_id).where(
+                Lead.phone_e164 == report.customer_number,
+                CallAttempt.status == "dispatch_unknown",
+                CallAttempt.provider_call_id.is_(None),
+            ).execution_options(populate_existing=True)
+        )
+        if _aware(attempt.created_at) >= cutoff
+    ]
+    if len(candidates) != 1:
+        return None
+    attempt = candidates[0]
+    attempt.provider_call_id = report.provider_call_id[:100]
+    attempt.status = "in_progress"
+    AuditRepository(session).record(attempt.lead_id, "call_dispatch_attached")
+    return attempt
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def _apply(session: Session, report) -> str:
     attempt = CallAttemptRepository(session).for_provider_call(report.provider_call_id)
     if attempt is None and report.customer_number:
@@ -161,6 +200,8 @@ def _apply(session: Session, report) -> str:
             .order_by(Lead.id).with_for_update()
         ).all()
         attempt = CallAttemptRepository(session).for_provider_call(report.provider_call_id)
+    if attempt is None:
+        attempt = _attach_dispatch_unknown(session, report)
     if attempt is None:
         return "unmatched"
     lead = session.scalar(

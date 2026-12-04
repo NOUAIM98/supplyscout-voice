@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from ...db.models import Lead
 from . import disclosure
-from .base import QualificationOutcome
+from .base import DispatchOutcomeUnknown, QualificationOutcome
 from .vapi_schema import QualificationExtraction
 
 
@@ -35,6 +35,12 @@ COMPLETED_REASONS = frozenset({
     "assistant-ended-call-after-message-spoken", "assistant-ended-call-with-hangup-task",
     "assistant-forwarded-call", "silence-timed-out", "exceeded-max-duration",
 })
+
+_NOT_SENT = (
+    httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol,
+    httpx.ProxyError, httpx.LocalProtocolError,
+)
+
 
 class VapiError(RuntimeError):
     """Vapi refused or returned an unusable response. Message never echoes payloads."""
@@ -84,11 +90,19 @@ class VapiCallProvider:
     def start_qualification_call(
         self, lead: Lead, *, knowledge_context: str = ""
     ) -> QualificationOutcome:
-        response = self._client.post(
-            f"{self._base_url}/call",
-            json=self.call_request(lead, knowledge_context=knowledge_context),
-            headers={"Authorization": f"Bearer {self._api_key}"},
-        )
+        try:
+            response = self._client.post(
+                f"{self._base_url}/call",
+                json=self.call_request(lead, knowledge_context=knowledge_context),
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+        except _NOT_SENT:
+            # Failed before the request left this process: no call can exist.
+            raise VapiError("Could not reach Vapi") from None
+        except httpx.TransportError:
+            # Sent, but no usable answer (read timeout, dropped connection): a real call
+            # may exist. Caller marks the attempt dispatch_unknown instead of failed.
+            raise DispatchOutcomeUnknown("Vapi call creation outcome unknown") from None
         if response.status_code not in (200, 201):
             raise VapiError(f"Vapi call creation failed with HTTP {response.status_code}")
         try:
