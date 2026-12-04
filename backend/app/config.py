@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -31,12 +31,19 @@ class Settings(BaseSettings):
     portfolio_demo_only: bool = True
     demo_create_rate_limit: int = Field(default=10, gt=0)
     demo_create_rate_window_seconds: int = Field(default=3600, gt=0)
-    # Phase 2 adds "vapi". Only the deterministic fake provider exists in Phase 1.
-    call_provider_mode: Literal["fake"] = "fake"
+    # "vapi" places real calls, but only once every live guard passes (see guard.py).
+    call_provider_mode: Literal["fake", "vapi"] = "fake"
     live_calls_enabled: bool = False
     # Comma-separated in the environment; parsed into exact-match sets (never substring).
     allowed_call_recipients: Annotated[frozenset[str], NoDecode] = frozenset()
     allowed_call_countries: Annotated[frozenset[str], NoDecode] = frozenset()
+    # Vapi (Phase 2). Empty by default; the factory refuses vapi mode without them.
+    vapi_api_key: SecretStr | None = None
+    vapi_assistant_id: str | None = None
+    vapi_phone_number_id: str | None = None
+    vapi_webhook_secret: SecretStr | None = None
+    vapi_base_url: str = "https://api.vapi.ai"
+    vapi_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
 
     @field_validator("allowed_call_recipients", mode="before")
     @classmethod
